@@ -12,7 +12,7 @@ from app.db import postgres
 from app.main import app
 from app.rag.generation.answer_generator import AnswerGenerator
 from app.rag.memory.history_manager import HistoryManager
-from app.rag.pipelines.multiturn_rag import MultiTurnRAG
+from app.rag.pipeline import MultiTurnRAG
 from app.rag.retrieval.retriever import InMemoryRetriever, Retriever
 from app.rag.retrieval.types import RetrievedDocument
 from app.services.tutor_service import TutorService

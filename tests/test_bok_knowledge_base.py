@@ -7,14 +7,14 @@ from pathlib import Path
 
 import pytest
 
-from app.ingestion.bok_terms_loader import (
+from app.rag.ingestion.bok_terms_loader import (
     BOKTermCatalog,
     load_bok_terms,
     validate_bok_dataset,
 )
 from app.rag.memory.history_manager import HistoryManager
-from app.rag.pipelines.multiturn_rag import MultiTurnRAG
-from app.rag.query.query_rewriter import QueryRewriter
+from app.rag.pipeline import MultiTurnRAG
+from app.rag.retrieval.query_rewriter import QueryRewriter
 from app.rag.retrieval.retriever import Retriever
 from app.rag.retrieval.types import RetrievedDocument
 

@@ -276,7 +276,7 @@ def test_generation_route_uses_internal_service(monkeypatch):
 
 
 def test_question_generation_blocks_without_approved_evidence() -> None:
-    from app.services.question_generation import prepare_question_generation
+    from app.question_generation.generator import prepare_question_generation
 
     plan = prepare_question_generation(
         concept_code="C0704",
@@ -296,7 +296,7 @@ def test_question_generation_blocks_without_approved_evidence() -> None:
 
 
 def test_question_generation_prepares_draft_prompt_without_calling_model() -> None:
-    from app.services.question_generation import prepare_question_generation
+    from app.question_generation.generator import prepare_question_generation
 
     plan = prepare_question_generation(
         concept_code="C0704",
