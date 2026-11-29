@@ -27,6 +27,7 @@
 | P1 | 관측성 및 비용 분석 | OpenRouter 실제 usage, latency, 오류율, 추정 비용을 민감정보 없이 기록한다. |
 | P1 | 검색 품질 개선 | reranking, exact/vector hybrid 가중치, context budget을 평가 결과로 조정한다. |
 | P2 | 장기 메모리·개인화 | Node.js History와 분리된 사용자 선호/학습 패턴 메모리를 별도 설계한다. |
+| P1 | 문제 생성 작업 검수 연계 | `/internal/v1/questions/jobs` 결과(`reviewStatus=PENDING_REVIEW`)를 Node.js가 검수·게시한다. AI는 게시 상태를 바꾸지 않는다. |
 
 ## 공동 협의 및 운영
 
@@ -44,3 +45,47 @@
 - LlamaIndex Factory 직접 호출: 성공
 - PostgreSQL/pgvector 운영 연결 및 대량 BOK 재인덱싱: 미실행
 - 실제 Node.js 연동 및 ERD DB 저장: 미검증
+
+## 릴리스·모델 선정 게이트 (2026-11-29 main 기준)
+
+아래 게이트는 사람의 판단 기록이 있어야 통과합니다. 에이전트나 스크립트가 상태값을 채워 통과시키지 않습니다.
+
+### 릴리스 준비 (`scripts/check_release_readiness.py`)
+
+`--report-only --json` 결과는 `ready: false`이며 차단 항목은 5개입니다.
+
+| 차단 항목 | 관측값 | 해소 주체 |
+|---|---|---|
+| `source_urls_complete` | BOK source URL 누락 789건 | 데이터 담당(원문 URL 확인) |
+| `source_review_resolved` | 미확정 3,539건 | 콘텐츠 검수자 |
+| `licenses_confirmed` | 미확인 3,539건 | 라이선스 승인권자(BOK·KDI 이용 조건) |
+| `independent_gold_ready` | `NOT_EVALUATED` | 검수자 2명 + 조정자 |
+| `canonical_curriculum` | `DRAFT_NOT_CANONICAL` | PM·콘텐츠 리드(커리큘럼 확정) |
+
+### 모델 선정 (`scripts/analyze_model_selection.py`)
+
+`decisionStatus: NOT_READY`이고, 다섯 게이트(`independentGold`, `educationScores`, `liveOperations`, `humanReview`, `contextABC`)가 모두 미통과입니다. 저장된 `reports/model_selection_report.md`는 모델별 비교 100건을 담고 있지만 모두 mock 실행이며 live 성공은 0건입니다. 옵션 없이 실행하면 입력이 0건으로 잡히고 이 보고서를 덮어쓰므로, 갱신할 때는 `--comparison` 등 입력 경로를 지정합니다(`--help` 참고). 후보 5개는 `app/model_comparison/catalog.py`에 있습니다. 필요한 근거는 다음과 같습니다.
+
+- Tutor Gold 100건의 `INDEPENDENT_APPROVED`
+- 5개 모델의 Gold 기반 교육 품질 점수
+- 5개 모델의 live 비용·TTFT·p50/p95·성공률(OpenRouter 키와 예산 승인 필요)
+- 완료된 익명 사람 검토 결과
+- 개인화 Context A/B/C 실험 결과
+
+합성 데이터(`SYNTHETIC_NOT_CANONICAL`)나 mock 실행 결과로는 선정하지 않습니다.
+
+### Gold
+
+- 정밀도 Gold 320건(KDI 160 + BOK 160): 모두 `PENDING_INDEPENDENT_REVIEW`, 승인 0건
+- Tutor Gold 100건: 모두 `PENDING_REVIEW`, `conceptCode`·`approvedEvidence` 0건
+- 준비 도구: `scripts/gold_review_kit.py`(배정, 매핑 초안, 불일치·kappa, 공백 점검, 평가 게이트), 절차는 `docs/gold_review_kit.md`
+
+### 커리큘럼·개념 매핑
+
+- 장 구성이 `DRAFT_NOT_CANONICAL`입니다. 확정 커리큘럼(`curriculum_full.json`)과 Backend concept map이 들어와야 `scripts.check_curriculum` 등 검증을 진행할 수 있습니다.
+- 개념 29건, 개념-출처 38행, 선수관계 26건에 검수자·검수일이 비어 있습니다(`reports/curation/curation_review_gaps.md`).
+
+### 문제 생성
+
+- 내부 API 3개(`/internal/v1/questions/generate`, `/jobs`, `/jobs/{jobId}`)가 동작합니다. 작업이 완료되면 `PENDING_REVIEW`로 남고, 검수·게시는 Node.js 책임입니다.
+- 라우터의 정규 위치는 `app/api/v1/routers/question_generation.py`이며, `app/api/routes/`의 예전 경로는 호환 shim입니다.

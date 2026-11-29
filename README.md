@@ -11,7 +11,16 @@ Leren AI는 경제·금융 학습자료를 근거로 답변하는 FastAPI 기반
 - OpenRouter 또는 OpenAI 호환 LLM·embedding provider
 - 근거와 기존 question blueprint를 검증해 `DRAFT_READY` 계획을 만드는 문제 생성 준비 로직
 
-문제 게시 승인, 사용자 채점, 보상/HP/stage 완료, 대화·메시지·요청 저장은 현재 Node.js 백엔드 책임으로 분리되어 있습니다. AWS S3는 현재 Python 코드, 의존성, 환경변수에서 사용 흔적을 확인하지 못했습니다.
+문제 게시 승인, 사용자 채점, 보상/HP/stage 완료, 대화·메시지·요청 저장은 현재 Node.js 백엔드 책임으로 분리되어 있습니다.
+
+AWS S3는 읽기 전용 자료 파일을 컨테이너 시작 시 내려받는 데만 사용합니다. `deploy/docker/entrypoint.sh`가 `python -m app.deploy.bootstrap_data`를 실행하며, 아래 S3 URI가 설정된 항목만 짝이 되는 로컬 경로로 내려받습니다. URI가 없으면 아무것도 하지 않으므로 로컬 Compose와 테스트에는 AWS 자격 증명이 필요 없습니다.
+
+| S3 URI 환경 변수 | 내려받는 위치 |
+|---|---|
+| `BOK_TERMS_S3_URI` | `BOK_TERMS_PATH` |
+| `BOK_SOURCE_S3_URI` | `BOK_SOURCE_PATH` |
+| `QUESTION_EVIDENCE_S3_URI` | `QUESTION_EVIDENCE_PATH` |
+| `QUESTION_APPROVAL_LABEL_S3_URI` | `QUESTION_APPROVAL_LABEL_PATH` |
 
 ## 기술 스택
 
@@ -74,6 +83,18 @@ docker compose up --build
 | POST | `/internal/v1/tutor/answer` | Node.js 전용 Tutor API, 내부 토큰 필요 |
 | POST | `/api/tutor/chat` | 기존 snake_case 공개 호환 API |
 | GET | `/docs` | Swagger UI |
+
+### 문제 생성 내부 API
+
+모두 `X-Internal-API-Key`가 필요합니다. 생성 결과는 검수 전 초안이며, 검수·게시는 Node.js 백엔드가 맡습니다.
+
+| Method | Path | 용도 | 주요 응답 |
+|---|---|---|---|
+| POST | `/internal/v1/questions/generate` | 근거로 초안 문항을 생성하고 독립 검증(동기) | 200 `GeneratedQuestionResult`, 422 `questionCount` 초과 |
+| POST | `/internal/v1/questions/jobs` | `requestId`로 생성 작업 등록·실행 | 202 `GenerationJobResponse`, 409 같은 `requestId`를 다른 내용으로 재사용, 422 `questionCount` 초과 |
+| GET | `/internal/v1/questions/jobs/{jobId}` | 작업 실행·검수 상태 조회 | 200 `GenerationJobResponse`, 404 작업 없음 |
+
+작업의 `executionStatus`는 `REGISTERED` → `RUNNING` → `COMPLETED` 또는 `FAILED`입니다. `COMPLETED`이면 `reviewStatus`가 `PENDING_REVIEW`이고 문항은 공개되지 않은 상태입니다. 실패하면 `failureStep`, `failureCode`가 채워집니다. `questionCount` 상한은 `QUESTION_MAX_COUNT`(기본 20)입니다.
 
 내부 API의 상세 계약은 [docs/api_specification.md](docs/api_specification.md)와 [docs/TUTOR_INTERNAL_API_CONTRACT.md](docs/TUTOR_INTERNAL_API_CONTRACT.md)에 있습니다.
 
