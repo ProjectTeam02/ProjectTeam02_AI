@@ -60,6 +60,13 @@ class Settings(BaseSettings):
     vector_store_perform_setup: bool = False
     approved_review_status: str = "approved"
     grounding_min_overlap: float = Field(default=0.12, ge=0.0, le=1.0)
+    # Optional S3 sources for read-only data files. When set, the container
+    # entrypoint downloads them to the matching *_path before the app starts
+    # (app/deploy/bootstrap_data.py). Unset means "use the local path as is".
+    bok_terms_s3_uri: str | None = None
+    bok_source_s3_uri: str | None = None
+    question_evidence_s3_uri: str | None = None
+    question_approval_label_s3_uri: str | None = None
     bok_terms_path: str = "data/bok_terms_2026_rag.jsonl"
     bok_source_path: str = "data/bok_terms_2026.json"
     bok_hybrid_search_enabled: bool = True
