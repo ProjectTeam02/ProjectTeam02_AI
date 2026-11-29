@@ -387,6 +387,75 @@ async def test_verified_context_filters_retrieval_to_backend_source_ids():
     assert "DOC-OTHER" not in generator.context.text
 
 
+def _scope_pipeline(generator):
+    # Indexed source chunks carry no concept_code/concept_id/stage_id metadata,
+    # which is how BOK documents are stored in the vector store.
+    return MultiTurnRAG(
+        history_manager=HistoryManager(),
+        retriever=Retriever(
+            InMemoryRetriever(
+                [
+                    RetrievedDocument(
+                        content="승인된 기준금리 자료",
+                        source="fixture",
+                        document_id="DOC-APPROVED",
+                        chunk_id="DOC-APPROVED:1",
+                    ),
+                    RetrievedDocument(
+                        content="기준금리 다른 승인 자료",
+                        source="fixture",
+                        document_id="DOC-NOT-LISTED",
+                        chunk_id="DOC-NOT-LISTED:1",
+                        concept_code="ECON_RATE",
+                    ),
+                ]
+            )
+        ),
+        answer_generator=generator,
+    )
+
+
+@pytest.mark.asyncio
+async def test_verified_context_scope_ignores_missing_chunk_concept_metadata():
+    """Regression: VERIFIED source IDs must be retrievable even when the chunk
+    has no concept_code, while the learner context still names a concept."""
+    generator = CaptureGenerator()
+    result = await _scope_pipeline(generator).run_external(
+        user_id="user-a",
+        conversation_id="conversation-a",
+        message="기준금리가 뭐야?",
+        history=[],
+        learning_concept="ECON_RATE",
+        concept_id="concept-1",
+        stage_id="stage-1",
+        concept_codes=["ECON_RATE"],
+        verified_context=VerifiedTutorContext(
+            verificationStatus="VERIFIED",
+            conceptCode="ECON_RATE",
+            sourceDocumentIds=["DOC-APPROVED"],
+        ),
+    )
+    # The Backend-approved document is found; a same-concept document that the
+    # Backend did not list stays excluded (the boundary is the ID list).
+    assert [item.document_id for item in result.retrieved_documents] == ["DOC-APPROVED"]
+    assert "DOC-NOT-LISTED" not in generator.context.text
+
+
+@pytest.mark.asyncio
+async def test_concept_scope_still_applies_without_verified_context():
+    generator = CaptureGenerator()
+    result = await _scope_pipeline(generator).run_external(
+        user_id="user-a",
+        conversation_id="conversation-a",
+        message="기준금리가 뭐야?",
+        history=[],
+        learning_concept="ECON_RATE",
+        concept_codes=["ECON_RATE"],
+    )
+    found = [item.document_id for item in result.retrieved_documents]
+    assert found == ["DOC-NOT-LISTED"]
+
+
 @pytest.mark.asyncio
 async def test_blocked_verified_context_holds_answer_without_generation():
     generator = CaptureGenerator()

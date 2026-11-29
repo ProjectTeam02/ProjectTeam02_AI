@@ -173,6 +173,17 @@ class MultiTurnRAG:
             if verified_context and verified_status == "verified"
             else []
         )
+        # Backend VERIFIED context is the retrieval boundary: its approved
+        # source document IDs define the scope. Chunk metadata (concept_code,
+        # concept_id, stage_id) is often absent on indexed source documents, so
+        # filtering on it would drop every Backend-approved document and turn
+        # each concept-scoped question into an INSUFFICIENT answer.
+        verified_scope = bool(
+            verified_context and verified_status == "verified" and allowed_document_ids
+        )
+        scope_concept_id = None if verified_scope else concept_id
+        scope_stage_id = None if verified_scope else stage_id
+        scope_concept_codes = None if verified_scope else concept_codes
         if verified_context and (
             verified_status != "verified" or not allowed_document_ids
         ):
@@ -189,9 +200,9 @@ class MultiTurnRAG:
                 StageContract("retrieval", "rewritten query + scope", "documents"),
                 lambda: self.retriever.retrieve(
                     rewritten_query,
-                    concept_id=concept_id,
-                    stage_id=stage_id,
-                    concept_codes=concept_codes,
+                    concept_id=scope_concept_id,
+                    stage_id=scope_stage_id,
+                    concept_codes=scope_concept_codes,
                     document_ids=allowed_document_ids,
                 ),
                 trace,
@@ -202,9 +213,9 @@ class MultiTurnRAG:
                 ),
                 lambda: self.retriever.retrieve_related(
                     documents,
-                    concept_id=concept_id,
-                    stage_id=stage_id,
-                    concept_codes=concept_codes,
+                    concept_id=scope_concept_id,
+                    stage_id=scope_stage_id,
+                    concept_codes=scope_concept_codes,
                     document_ids=allowed_document_ids,
                 ),
                 trace,
@@ -218,7 +229,11 @@ class MultiTurnRAG:
                 and document.review_status
                 == get_settings().approved_review_status
             ]
-        if concept_codes:
+        if verified_scope:
+            trace.append(
+                {"stage": "retrieval_scope", "status": "backend_verified_documents"}
+            )
+        elif concept_codes:
             allowed_codes = set(concept_codes)
             documents = [
                 document
