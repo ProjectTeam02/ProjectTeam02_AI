@@ -126,3 +126,49 @@ def test_openapi_exposes_source_review_trace_fields():
     assert {"reviewStatus", "licenseReviewStatus"} <= set(source)
     meta = schemas["TutoringMeta"]["properties"]["schemaVersion"]
     assert meta.get("const") == "1.0" or meta.get("enum") == ["1.0"]
+
+
+def _license_request(sources):
+    from app.schemas.tutor import InternalTutorRequest as Request
+
+    payload = {
+        "requestId": str(uuid.uuid4()),
+        "conversationId": str(uuid.uuid4()),
+        "userId": str(uuid.uuid4()),
+        "question": "기회비용이 뭐야?",
+        "modelTier": "BASIC",
+    }
+    if sources is not None:
+        payload["verifiedContext"] = {
+            "verificationStatus": "VERIFIED",
+            "conceptCode": "ECO_001",
+            "sourceDocumentIds": [item["documentId"] for item in sources],
+            "sources": sources,
+        }
+    return Request.model_validate(payload)
+
+
+def test_license_review_status_comes_only_from_backend_verified_sources():
+    """licenseReviewStatus is copied from verifiedContext.sources, never invented."""
+    from app.rag.retrieval.types import RetrievedDocument
+    from app.services.tutor_service import TutorService
+
+    cited = [
+        RetrievedDocument(content="a", source="s", document_id="DOC-A", chunk_id="A:1"),
+        RetrievedDocument(content="b", source="s", document_id="DOC-B", chunk_id="B:1"),
+    ]
+    approved_source = {
+        "documentId": "DOC-A",
+        "reviewStatus": "approved",
+        "licenseReviewStatus": "APPROVED",
+    }
+    verified = _license_request([approved_source])
+    by_id = {
+        item.document_id: item.license_review_status
+        for item in TutorService._internal_sources(verified, cited)
+    }
+    assert by_id == {"DOC-A": "APPROVED", "DOC-B": None}
+
+    # No verifiedContext (flag off / no concept): unknown stays null.
+    unknown = TutorService._internal_sources(_license_request(None), cited)
+    assert [item.license_review_status for item in unknown] == [None, None]

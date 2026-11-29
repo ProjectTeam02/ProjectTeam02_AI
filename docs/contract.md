@@ -100,7 +100,14 @@ Grounding trace(문서/버전/청크/검수상태)를 응답 로그에서 바로
    - Backend(#181 `assertApprovedTutorSources`): 인용된 모든 `documentId`를 `ai.rag_documents.review_status='approved'`로 재확인하고, 하나라도 아니면 503. AI가 보낸 `reviewStatus` 값은 판단에 쓰지 않는다.
 2. **라이선스 검수(`license_review_status`)** — v1.0에서는 **차단 조건이 아니다.**
    - Backend `approvedSources.js`가 라이선스를 검사하지 않고, 현재 문서 대부분이 `PENDING`이라 지금 차단하면 모든 답변이 `INSUFFICIENT`가 된다.
-   - AI는 값을 그대로 `licenseReviewStatus`에 실어 추적만 한다.
+   - AI는 값을 그대로 `licenseReviewStatus`에 실어 추적만 한다. 값의 출처는 요청 `verifiedContext.sources[]`
+     하나뿐이다. `verifiedContext`가 없거나(플래그 꺼짐·개념 미지정 질문) 그 문서가 목록에 없으면 `null`(=모름)이며,
+     AI가 색인 메타데이터나 추정으로 채우지 않는다. `null`을 승인으로 해석하면 안 된다.
+   - Backend #179(`TUTOR_VERIFIED_CONTEXT_ENABLED=true`)에서는 개념 지정 질문에 한해 Backend가 이미
+     `license_review_status <> 'APPROVED'` 출처를 `verifiedContext=BLOCKED`로 막는다(AI는 검색 없이 근거 부족 응답).
+     따라서 그 경로의 `licenseReviewStatus`는 항상 `APPROVED`다. 개념 미지정 질문의 라이선스 차단은 아래 1.1 항목으로 남는다.
+   - Backend는 현재 `licenseReviewStatus`를 `tutor.ai_message_sources`에 저장하지 않는다. 답변별 라이선스 추적은
+     `document_id`로 `ai.rag_documents.license_review_status`를 조인해 확인한다(조회 시점의 상태).
    - 외부 공개 전 라이선스 차단은 **"Backend 수정 후 도입"**: Backend가 `license_review_status='APPROVED'` 검사를 `assertApprovedTutorSources`에 추가하고, 같은 시점에 AI가 `verifiedContext.sources[].licenseReviewStatus != APPROVED` 문서를 검색 후보에서 제외한다. 이때 계약은 `1.1`로 올린다(§7).
 
 ## 5. `usage`
