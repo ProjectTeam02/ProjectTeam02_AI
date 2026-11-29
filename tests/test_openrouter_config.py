@@ -11,11 +11,11 @@ from app.api.dependencies import require_internal_api
 from app.core.config import Settings
 from app.core.exceptions import ConfigurationError
 from app.main import app
-from app.rag.llamaindex.embedding_model import (
+from app.rag.indexing.embedding_model import (
     EmbeddingModelFactory,
     ValidatedOpenAIEmbedding,
 )
-from app.rag.llamaindex.llm_factory import LLMFactory
+from app.rag.indexing.llm_factory import LLMFactory
 
 
 def openrouter_settings(**overrides) -> Settings:

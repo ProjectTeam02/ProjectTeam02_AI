@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from app.evaluation.relevance import KeywordRelevanceClassifier, evaluate_classification
-from app.ingestion.mentor_dataset import (
+from app.question_generation.dataset import (
     inspect_terms_dataset,
     select_c0704_candidates,
     validate_curriculum,

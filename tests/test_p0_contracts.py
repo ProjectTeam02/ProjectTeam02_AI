@@ -10,13 +10,13 @@ from fastapi.testclient import TestClient
 from app.api.dependencies import get_tutor_service, require_internal_api
 from app.core.config import Settings
 from app.evaluation.rag_metrics import compare_runs, evaluate_retrieval
-from app.ingestion.document_loader import load_manifest
 from app.main import app
 from app.rag.grounding.citation_validator import CitationValidator
-from app.rag.llamaindex.indexer import DocumentIndexer, IngestDocument
+from app.rag.indexing.indexer import DocumentIndexer, IngestDocument
+from app.rag.ingestion.document_loader import load_manifest
 from app.rag.memory.history_manager import HistoryManager
-from app.rag.pipelines.multiturn_rag import MultiTurnRAG
-from app.rag.query.query_rewriter import QueryRewriter
+from app.rag.pipeline import MultiTurnRAG
+from app.rag.retrieval.query_rewriter import QueryRewriter
 from app.rag.retrieval.retriever import InMemoryRetriever, Retriever
 from app.rag.retrieval.types import RetrievedDocument
 from app.services.tutor_service import TutorService
