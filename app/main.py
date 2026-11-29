@@ -1,8 +1,10 @@
 # 파일 역할: FastAPI 애플리케이션을 생성하고 프로젝트 라우터를 등록합니다.
 from fastapi import FastAPI
 
-from app.api.routes.question_generation import router as question_generation_router
 from app.api.v1.routers.health import router as health_router
+from app.api.v1.routers.question_generation import (
+    router as question_generation_router,
+)
 from app.api.v1.routers.tutor import internal_router
 from app.api.v1.routers.tutor import router as tutor_router
 from app.core.logging import configure_logging
