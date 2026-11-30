@@ -10,6 +10,8 @@ class Settings(BaseSettings):
     # 클래스 역할: 관련 상태와 동작을 하나의 객체로 묶습니다.
     app_name: str = "ProjectTeam02 AI"
     environment: str = "development"
+    # ``app`` logger level (configure_logging). Unknown names fall back to INFO.
+    log_level: str = "INFO"
     # docker-compose exposes PostgreSQL on host port 5433. Containers override
     # this URL with the service hostname ``db`` and container port 5432.
     database_url: str = "postgresql+asyncpg://postgres:postgres@localhost:5433/leren"

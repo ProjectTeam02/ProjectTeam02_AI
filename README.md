@@ -49,6 +49,9 @@ EMBEDDING_PROVIDER=openrouter
 INTERNAL_API_TOKEN=change-me
 ```
 
+로그 수준은 `LOG_LEVEL`(기본 `INFO`)로 정합니다. `INFO`에서 튜터 지연 로그(`tutor_latency`)가
+출력되며, 모르는 값은 `INFO`로 처리합니다. 전체 설정 목록은 `.env.example`에 있습니다.
+
 Docker로 PostgreSQL을 실행할 때 호스트 포트는 `5433`입니다.
 
 **DB 구조의 기준은 백엔드 레포(ProjectTeam02_Back) `database/` 폴더입니다.**

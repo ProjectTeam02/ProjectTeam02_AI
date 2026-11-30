@@ -8,17 +8,21 @@ namespace is configured so third-party INFO noise is not enabled.
 """
 
 import logging
-import os
 import sys
+
+from app.core.config import get_settings
 
 APP_LOGGER = "app"
 _HANDLER_NAME = "leren-app-stdout"
 
 
 def configure_logging(level: str | int | None = None) -> logging.Logger:
-    """Attach one stdout handler to the ``app`` logger. Safe to call repeatedly."""
+    """Attach one stdout handler to the ``app`` logger. Safe to call repeatedly.
+
+    Without ``level`` the value comes from ``Settings.log_level`` (``LOG_LEVEL``).
+    """
     logger = logging.getLogger(APP_LOGGER)
-    resolved = level if level is not None else os.getenv("LOG_LEVEL", "INFO")
+    resolved = level if level is not None else get_settings().log_level
     if isinstance(resolved, str):
         resolved = logging.getLevelName(resolved.strip().upper())
         if not isinstance(resolved, int):
