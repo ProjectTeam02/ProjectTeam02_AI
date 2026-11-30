@@ -27,7 +27,10 @@ if str(ROOT) not in sys.path:
 
 from app.dataset_pipeline.chunks import Chunk, make_chunks  # noqa: E402
 from app.dataset_pipeline.io import NormalizedDocument, load_corpus  # noqa: E402
-from app.dataset_pipeline.keywords import Chapter, classify_chunk_by_keywords  # noqa: E402
+from app.dataset_pipeline.keywords import (  # noqa: E402
+    Chapter,
+    classify_chunk_by_keywords,
+)
 from app.dataset_pipeline.labels import (  # noqa: E402
     analyze_label_rows,
     discover_label_workbook,
