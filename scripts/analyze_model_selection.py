@@ -47,11 +47,24 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--report", type=Path, default=ROOT / "reports" / "model_selection_report.md"
     )
+    parser.add_argument(
+        "--report-only",
+        action="store_true",
+        help="print the record without writing --json-output/--report",
+    )
     return parser
 
 
-def main() -> int:
-    args = build_parser().parse_args()
+INPUT_OPTIONS = ("comparison", "quality", "dataset", "human_review", "context")
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    paths = {name: getattr(args, name) for name in INPUT_OPTIONS}
+    missing = [name for name, path in paths.items() if not path.is_file()]
+    for name in missing:
+        option = "--" + name.replace("_", "-")
+        print(f"warning: {option} not found: {paths[name]}", file=sys.stderr)
     record = analyze_model_selection(
         comparison_rows=read_jsonl(args.comparison),
         quality_rows=read_jsonl(args.quality),
@@ -59,13 +72,25 @@ def main() -> int:
         human_review_rows=read_jsonl(args.human_review),
         context_rows=read_jsonl(args.context),
     )
+    print(json.dumps(record, ensure_ascii=False, indent=2))
+    if args.report_only:
+        return 0
+    if len(missing) == len(INPUT_OPTIONS):
+        # data/ is git-ignored, so a fresh clone, worktree or CI has none of the
+        # inputs. Writing then would replace the committed reports with an
+        # all-zero record. Refuse instead of silently erasing evidence.
+        print(
+            "error: no input file was found; reports were not written. "
+            "Pass input paths or use --report-only.",
+            file=sys.stderr,
+        )
+        return 2
     args.json_output.parent.mkdir(parents=True, exist_ok=True)
     args.json_output.write_text(
         json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(render_report(record), encoding="utf-8")
-    print(json.dumps(record, ensure_ascii=False, indent=2))
     return 0
 
 
