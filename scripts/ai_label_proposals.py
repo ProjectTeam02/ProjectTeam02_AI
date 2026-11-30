@@ -24,7 +24,10 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from app.core.config import get_settings  # noqa: E402
-from app.dataset_pipeline.gold_review import load_template_rows, normalized_text  # noqa: E402
+from app.dataset_pipeline.gold_review import (  # noqa: E402
+    load_template_rows,
+    normalized_text,
+)
 from app.dataset_pipeline.tokenizer import ExactTokenizer, summarize  # noqa: E402
 from app.rag.indexing.llm_factory import LLMFactory  # noqa: E402
 from scripts._pipeline_support import load_yaml  # noqa: E402
