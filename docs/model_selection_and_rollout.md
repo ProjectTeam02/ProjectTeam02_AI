@@ -15,7 +15,13 @@ Context A/B/C 결과가 없으므로 `NOT_READY`이며 운영 모델은 선정�
 
 ```bash
 .venv/bin/python scripts/analyze_model_selection.py
+# 파일을 쓰지 않고 결과만 확인
+.venv/bin/python scripts/analyze_model_selection.py --report-only
 ```
+
+입력 파일(`data/evaluation/*`)은 Git에서 제외돼 있습니다. 입력이 **하나도 없으면** 커밋된 보고서를
+0건 기록으로 덮어쓰지 않도록 쓰기를 거부하고 종료 코드 2로 끝납니다. 일부만 없으면 보고서를 쓰고,
+없는 파일을 경고로 출력합니다.
 
 결과는 `reports/model_selection_record.json`과
 `reports/model_selection_report.md`에 기록된다. 누락된 수치나 Mock 결과로
