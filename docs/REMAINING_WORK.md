@@ -64,7 +64,7 @@
 
 ### 모델 선정 (`scripts/analyze_model_selection.py`)
 
-`decisionStatus: NOT_READY`이고, 다섯 게이트(`independentGold`, `educationScores`, `liveOperations`, `humanReview`, `contextABC`)가 모두 미통과입니다. 저장된 `reports/model_selection_report.md`는 모델별 비교 100건을 담고 있지만 모두 mock 실행이며 live 성공은 0건입니다. 옵션 없이 실행하면 입력이 0건으로 잡히고 이 보고서를 덮어쓰므로, 갱신할 때는 `--comparison` 등 입력 경로를 지정합니다(`--help` 참고). 후보 5개는 `app/model_comparison/catalog.py`에 있습니다. 필요한 근거는 다음과 같습니다.
+`decisionStatus: NOT_READY`이고, 다섯 게이트(`independentGold`, `educationScores`, `liveOperations`, `humanReview`, `contextABC`)가 모두 미통과입니다. 저장된 `reports/model_selection_report.md`는 모델별 비교 100건을 담고 있지만 모두 mock 실행이며 live 성공은 0건입니다. 기본 입력 파일(`data/evaluation/*`, Git 제외)이 하나도 없으면 보고서를 쓰지 않고 종료 코드 2로 끝납니다. 일부만 없으면 없는 파일을 경고로 출력하고 보고서를 씁니다. 결과만 확인할 때는 `--report-only`를 쓰고, 입력 경로는 `--comparison` 등으로 지정합니다(`--help`, `docs/model_selection_and_rollout.md` 참고). 후보 5개는 `app/model_comparison/catalog.py`에 있습니다. 필요한 근거는 다음과 같습니다.
 
 - Tutor Gold 100건의 `INDEPENDENT_APPROVED`
 - 5개 모델의 Gold 기반 교육 품질 점수
