@@ -55,6 +55,21 @@
 }
 ```
 
+## 합성 벤치마크 준비 (비Gold 운영 지표용)
+
+로컬 합성 벤치마크 `data/evaluation/synthetic_tutor_benchmark_v1.jsonl`(Git 제외, `SYNTHETIC_NOT_CANONICAL`)은
+청크 ID가 `문서ID/chunk-NNNN` 형태라 인용 `[출처: 문서ID/청크ID]`가 문서 ID를 두 번 포함합니다. 모델이 이를
+줄여 쓰면 인용 검증에서 탈락합니다. 원본은 고치지 않고 새 버전을 만듭니다.
+
+```bash
+.venv/bin/python scripts/prepare_synthetic_benchmark.py \
+  data/evaluation/synthetic_tutor_benchmark_v1.jsonl \
+  data/evaluation/synthetic_tutor_benchmark_v1_1.jsonl --emit-corpus
+```
+
+`--emit-corpus`는 비교 실행기가 읽는 `corpus`를 함께 씁니다. 지연·비용·인용 형식 준수 같은 운영 지표 측정
+(`--stage live_smoke`)에만 쓰며 Gold 평가나 모델 선정 근거가 아닙니다.
+
 ## 실행
 
 기본 실행은 네트워크·API 키를 사용하지 않는 Mock 모드입니다.
