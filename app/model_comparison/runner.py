@@ -19,6 +19,7 @@ from app.model_comparison.catalog import MODEL_SPECS, ModelSpec
 from app.model_comparison.contracts import ComparisonCase, ComparisonResult
 from app.model_comparison.io import JsonlResultStore
 from app.model_comparison.openrouter_catalog import OpenRouterModelMetadata
+from app.model_comparison.timing import TimedLLM, find_timed
 from app.rag.generation.answer_generator import (
     TUTOR_PROMPT_VERSION,
     AnswerGenerator,
@@ -209,6 +210,9 @@ class ModelComparisonRunner:
     ) -> ComparisonResult:
         started = time.perf_counter()
         usage: dict[str, int | None] = {}
+        timed = find_timed(generator.llm)
+        if timed is not None:
+            timed.reset()
         try:
             history_manager = HistoryManager(
                 max_messages=self.settings.history_max_messages,
@@ -251,6 +255,7 @@ class ModelComparisonRunner:
                 getattr(pipeline.query_rewriter, "last_usage", None),
             )
             latency_ms = _elapsed_ms(started)
+            timing = timed.last_timing if timed is not None else None
             status = (
                 "mock"
                 if mode == "mock"
@@ -285,6 +290,11 @@ class ModelComparisonRunner:
                 ),
                 model_metadata=_metadata_dict(self.model_metadata.get(spec.model_id)),
                 context_variant=case.context_variant,
+                ttft_ms=timing.ttft_ms if timing else None,
+                generation_ms=timing.generation_ms if timing else None,
+                output_tokens_per_second=(
+                    timing.output_tokens_per_second if timing else None
+                ),
             )
         except Exception as exc:
             logger.warning(
@@ -335,7 +345,8 @@ class ModelComparisonRunner:
         else:
             llm = self._build_live_llm(spec, model_settings, supported_parameters)
         return AnswerGenerator(
-            llm=_BudgetedLLM(llm, budget),
+            # TimedLLM records TTFT and generation time per call (evaluation only).
+            llm=_BudgetedLLM(TimedLLM(llm), budget),
             settings=model_settings,
         )
 
