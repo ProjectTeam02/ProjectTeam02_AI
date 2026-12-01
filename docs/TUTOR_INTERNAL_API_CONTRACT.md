@@ -89,7 +89,9 @@ RAG 흐름을 사용한다. `accuracyRate`, 숙련도, `weaknessScore`는 Backen
 `verifiedContext`는 Backend가 검수·라이선스·선수 관계를 확인한 결과다. 상태가
 `VERIFIED`이면 `sourceDocumentIds`에 포함된 문서만 검색하고, 그 외 상태이면
 AI는 생성하지 않고 근거 부족 응답을 반환한다. AI 서버는 이 상태를 승인으로
-승격하지 않는다.
+승격하지 않는다. `VERIFIED`일 때 `title`은 답변 Context의 `[현재 학습 상태]`에
+`학습 개념 이름=`으로만 실린다. `shortDefinition`은 인용할 수 있는 근거가 아니므로
+답변 Context에 넣지 않는다.
 
 `eligibleQuestionCandidates`는 Backend가 DB와 사용자 응시 상태를 검증한 선택적
 후보 목록이다. 최대 10개이며 각 항목은 `questionId`, `conceptCode`, `stageId`,

@@ -252,6 +252,9 @@ class MultiTurnRAG:
             stage_id=stage_id,
             concept_id=concept_id,
             personalized_context=personalized_context,
+            learning_concept_title=(
+                verified_context.title if verified_status == "verified" else None
+            ),
         )
         trace.append(
             {

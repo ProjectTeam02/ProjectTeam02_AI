@@ -48,6 +48,7 @@ class ContextBuilder:
         stage_id: str | None = None,
         concept_id: str | None = None,
         personalized_context: PersonalizedTutorContext | None = None,
+        learning_concept_title: str | None = None,
     ) -> ContextBundle:
         # 함수 역할: 입력을 처리하고 필요한 결과를 반환합니다.
         messages = (
@@ -65,6 +66,7 @@ class ContextBuilder:
             stage_id=stage_id,
             concept_id=concept_id,
             incorrect_answer=incorrect_answer,
+            learning_concept_title=learning_concept_title,
         )
         if learning_metadata:
             sections.append(("learning", learning_metadata))
@@ -119,6 +121,7 @@ class ContextBuilder:
         stage_id: str | None,
         concept_id: str | None,
         incorrect_answer: str | None,
+        learning_concept_title: str | None = None,
     ) -> str:
         values = []
         if stage_id:
@@ -127,6 +130,10 @@ class ContextBuilder:
             values.append(f"Concept ID={concept_id}")
         if learning_concept:
             values.append(f"학습 개념={learning_concept}")
+        # Backend가 검증한 개념 표시 이름만 싣는다. 한 줄 항목이 되도록 공백을 정리한다.
+        title = " ".join((learning_concept_title or "").split())
+        if title:
+            values.append(f"학습 개념 이름={title}")
         if incorrect_answer:
             values.append(f"학습자가 선택한 오답={incorrect_answer}")
         if not values:
