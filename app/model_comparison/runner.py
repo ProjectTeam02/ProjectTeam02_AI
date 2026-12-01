@@ -210,6 +210,10 @@ class ModelComparisonRunner:
     ) -> ComparisonResult:
         started = time.perf_counter()
         usage: dict[str, int | None] = {}
+        # The generator is shared across cases. generate() is not called when no
+        # evidence is retrieved, so clear its usage first; otherwise the previous
+        # case's tokens and cost would be recorded on this row.
+        generator.last_usage = None
         timed = find_timed(generator.llm)
         if timed is not None:
             timed.reset()
