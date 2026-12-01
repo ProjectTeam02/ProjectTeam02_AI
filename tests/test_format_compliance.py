@@ -7,7 +7,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-from app.evaluation.format_compliance import analyze_answer, summarize
+from app.evaluation.format_compliance import (
+    analyze_answer,
+    case_source_names,
+    summarize,
+)
 
 GOOD = (
     "기준금리는 한국은행이 금융기관과 거래할 때 기준이 되는 정책금리예요.\n"
@@ -129,3 +133,81 @@ def test_report_script_groups_by_prompt_version(tmp_path: Path):
         "tutor-v2-x",
         "tutor-v3-teaching-moves",
     ]
+
+
+NAMED = (
+    "한국은행 자료의 '기준금리' 항목에는 기준금리가 정책금리라고 나와 있어요.\n"
+    "쉽게 말하면 나라 전체 이자의 출발점이에요.\n"
+    "그래서 기준금리가 오르면 대출금리도 따라 오르는 경향이 있어요.\n"
+    "월급에서 대출 이자를 내는 상황을 떠올려 보세요.\n"
+    "기준금리가 내려가면 예금금리는 어떻게 될지 설명해 볼래요?\n"
+    "[출처: DOC-RATE/DOC-RATE:1]"
+)
+CASE_WITH_NAMES = {
+    "caseId": "C1",
+    "corpus": [
+        {"documentId": "DOC-RATE", "title": "기준금리", "publisher": "한국은행"},
+        {"documentId": "DOC-OTHER", "title": "환율", "publisher": "KDI"},
+    ],
+}
+
+
+def test_v3_shaped_answer_passes_new_checks():
+    result = analyze_answer(GOOD)
+    assert result.no_admin_fields
+    assert result.no_exclamation_or_emoji
+    # 근거 이름이 주어지지 않으면 해당 없음(None)이다.
+    assert result.names_source_when_available is None
+
+
+def test_source_name_check_uses_only_cited_documents():
+    names = case_source_names(CASE_WITH_NAMES, ["DOC-RATE"])
+    assert names == ["한국은행", "기준금리"]
+    assert analyze_answer(NAMED, source_names=names).names_source_when_available
+    # 인용하지 않은 문서(KDI·환율)의 이름은 요구하지 않는다.
+    other = case_source_names(CASE_WITH_NAMES, ["DOC-OTHER"])
+    assert analyze_answer(GOOD, source_names=other).names_source_when_available is False
+    assert case_source_names(CASE_WITH_NAMES, []) == []
+
+
+def test_admin_fields_are_detected():
+    for leaked in (
+        "자세한 내용은 https://example.org/rate 에 있어요.",
+        "이 자료는 검수=approved 상태예요.",
+        "URL=fixture 자료에 나와 있어요.",
+        "검색방식은 hybrid예요.",
+    ):
+        answer = GOOD.replace("쉽게 말하면 나라 전체 이자의 출발점이에요.", leaked)
+        assert not analyze_answer(answer).no_admin_fields, leaked
+
+
+def test_exclamation_and_emoji_are_detected():
+    loud = GOOD.replace("출발점이에요.", "출발점이에요!")
+    assert not analyze_answer(loud).no_exclamation_or_emoji
+    emoji = GOOD.replace("출발점이에요.", "출발점이에요 \U0001F600.")
+    assert not analyze_answer(emoji).no_exclamation_or_emoji
+
+
+def test_summarize_reports_source_name_rate_with_its_own_denominator():
+    rows = [
+        row(NAMED, citations=[{"document_id": "DOC-RATE", "chunk_id": "DOC-RATE:1"}]),
+        # C3의 근거 이름(KDI, 통화정책)은 본문에 없다.
+        row(GOOD, case_id="C3", citations=[{"document_id": "DOC-RATE"}]),
+        row(GOOD, case_id="C2", citations=[{"document_id": "DOC-RATE"}]),
+    ]
+    case_c3 = {
+        "caseId": "C3",
+        "corpus": [
+            {"documentId": "DOC-RATE", "title": "통화정책", "publisher": "KDI"}
+        ],
+    }
+    summary = summarize(
+        rows, {"C1": CASE_WITH_NAMES, "C2": {"caseId": "C2"}, "C3": case_c3}
+    )
+    # C2는 근거 이름이 없어 분모에서 빠진다.
+    assert summary["source_name_applicable_count"] == 2
+    assert summary["names_source_when_available"] == 0.5
+    assert summary["format"]["no_admin_fields"] == 1.0
+    assert summary["format"]["no_exclamation_or_emoji"] == 1.0
+    # 답변 원문은 요약에 들어가지 않는다.
+    assert "출발점" not in json.dumps(summary, ensure_ascii=False)

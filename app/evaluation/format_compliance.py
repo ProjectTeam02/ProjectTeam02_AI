@@ -23,6 +23,16 @@ _CITATION_LINE = re.compile(
 _SENTENCE_SPLIT = re.compile(r"(?<=[.?!？])\s+|\n+")
 _MARKDOWN_LINE = re.compile(r"^\s*(?:#{1,6}\s|[*+]\s|\d+\.\s|\||```|>\s)")
 _MARKDOWN_INLINE = re.compile(r"\*\*[^*]+\*\*|__[^_]+__|`[^`]+`")
+# 근거 블록의 관리용 항목: URL, 그리고 "항목=값" 형태로 옮겨 적은 라벨.
+_ADMIN_FIELD = re.compile(
+    r"https?://|www\.|검색방식"
+    r"|(?:URL|버전|검수|source_id|문서ID|청크ID|인쇄쪽)\s*[=:]",
+    re.IGNORECASE,
+)
+_EXCLAMATION = re.compile(r"[!！]")
+_EMOJI = re.compile(
+    "[\U0001F000-\U0001FAFF\U00002600-\U000027BF\U0001F900-\U0001F9FF\uFE0F]"
+)
 
 MIN_SENTENCES = 4
 MAX_SENTENCES = 7
@@ -34,7 +44,11 @@ METRIC_NAMES = (
     "sentence_count_in_range",
     "no_markdown",
     "no_internal_ids_outside_citation",
+    "no_admin_fields",
+    "no_exclamation_or_emoji",
 )
+# 근거에 발행처나 제목이 있는 답변만 분모로 삼는 지표 (v3.1 출처 이름 규칙).
+SOURCE_NAME_METRIC = "names_source_when_available"
 
 
 @dataclass(slots=True)
@@ -44,7 +58,11 @@ class AnswerFormat:
     sentence_count_in_range: bool
     no_markdown: bool
     no_internal_ids_outside_citation: bool
+    no_admin_fields: bool
+    no_exclamation_or_emoji: bool
     sentence_count: int
+    # 근거 이름이 없으면 None(해당 없음).
+    names_source_when_available: bool | None = None
 
 
 def _lines(answer: str) -> list[str]:
@@ -60,7 +78,11 @@ def sentences(text: str) -> list[str]:
     return [part.strip() for part in _SENTENCE_SPLIT.split(text) if part.strip()]
 
 
-def analyze_answer(answer: str, internal_ids: Iterable[str] = ()) -> AnswerFormat:
+def analyze_answer(
+    answer: str,
+    internal_ids: Iterable[str] = (),
+    source_names: Iterable[str] = (),
+) -> AnswerFormat:
     lines = _lines(answer)
     citation_last = bool(lines) and bool(_CITATION_LINE.match(lines[-1]))
     # 출처 표기가 마지막 줄에만 있어야 한다.
@@ -84,13 +106,20 @@ def analyze_answer(answer: str, internal_ids: Iterable[str] = ()) -> AnswerForma
         identifier.strip() and identifier.strip().casefold() in body_folded
         for identifier in internal_ids
     )
+    names = [name.strip() for name in source_names if name and name.strip()]
+    names_source = (
+        any(name.casefold() in body_folded for name in names) if names else None
+    )
     return AnswerFormat(
         citation_on_last_line=citation_last and not citation_elsewhere,
         single_check_question_before_citation=single_question,
         sentence_count_in_range=MIN_SENTENCES <= len(body_sentences) <= MAX_SENTENCES,
         no_markdown=not markdown,
         no_internal_ids_outside_citation=not leaked,
+        no_admin_fields=not _ADMIN_FIELD.search(body),
+        no_exclamation_or_emoji=not (_EXCLAMATION.search(body) or _EMOJI.search(body)),
         sentence_count=len(body_sentences),
+        names_source_when_available=names_source,
     )
 
 
@@ -119,6 +148,34 @@ def case_internal_ids(case: Mapping[str, Any]) -> list[str]:
     return [value for value in dict.fromkeys(values) if not re.search("[가-힣]", value)]
 
 
+_EVIDENCE_KEYS = (
+    "corpus",
+    "approvedEvidence",
+    "syntheticEvidence",
+    "evidenceCandidates",
+)
+
+
+def case_source_names(
+    case: Mapping[str, Any], cited_document_ids: Iterable[str]
+) -> list[str]:
+    """인용된 문서의 발행처·제목. 사례 근거에 없는 이름은 만들지 않는다."""
+    cited = {str(item) for item in cited_document_ids if item}
+    names: list[str] = []
+    for key in _EVIDENCE_KEYS:
+        for item in case.get(key) or []:
+            if not isinstance(item, Mapping):
+                continue
+            document_id = item.get("documentId") or item.get("document_id")
+            if str(document_id) not in cited:
+                continue
+            for field in ("publisher", "title"):
+                value = item.get(field)
+                if isinstance(value, str) and value.strip():
+                    names.append(value.strip())
+    return list(dict.fromkeys(names))
+
+
 def summarize(
     rows: Iterable[Mapping[str, Any]],
     cases_by_id: Mapping[str, Mapping[str, Any]] | None = None,
@@ -129,6 +186,7 @@ def summarize(
     counts = dict.fromkeys(METRIC_NAMES, 0)
     all_passed = 0
     sentence_counts: list[int] = []
+    name_applicable = name_passed = 0
     for row in rows:
         total += 1
         if row.get("status") not in _ANSWER_STATUSES or not row.get("answer"):
@@ -138,7 +196,19 @@ def summarize(
             held += 1
             continue
         case = cases_by_id.get(str(row.get("case_id")), {})
-        result = analyze_answer(str(row["answer"]), case_internal_ids(case))
+        cited_ids = [
+            item.get("document_id")
+            for item in row.get("citations") or []
+            if isinstance(item, Mapping)
+        ]
+        result = analyze_answer(
+            str(row["answer"]),
+            case_internal_ids(case),
+            case_source_names(case, cited_ids),
+        )
+        if result.names_source_when_available is not None:
+            name_applicable += 1
+            name_passed += int(result.names_source_when_available)
         sentence_counts.append(result.sentence_count)
         passed = [bool(getattr(result, name)) for name in METRIC_NAMES]
         for name, ok in zip(METRIC_NAMES, passed):
@@ -157,6 +227,10 @@ def summarize(
             name: (round(counts[name] / delivered, 4) if delivered else None)
             for name in METRIC_NAMES
         },
+        SOURCE_NAME_METRIC: (
+            round(name_passed / name_applicable, 4) if name_applicable else None
+        ),
+        "source_name_applicable_count": name_applicable,
         "all_format_checks_rate": (
             round(all_passed / delivered, 4) if delivered else None
         ),

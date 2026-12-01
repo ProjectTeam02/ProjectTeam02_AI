@@ -137,6 +137,8 @@ grounding 상태, 인용 청크, provider usage, reasoning token(제공되는 �
 버전이 다르면 `--output`을 따로 써야 합니다. 결과 저장소는 `(case_id, model_id, mode)`로
 완료를 판단하므로 같은 파일에 이어 쓰면 새 버전 실행이 건너뛰어집니다.
 
+지표는 출처 줄 위치, 확인 질문 1개, 문장 수 4~7, 마크다운 없음, 내부 식별자 비노출에 더해 관리용 항목 없음(URL, `검수=` 같은 라벨, 검색방식)과 느낌표·이모지 없음까지 7개입니다(`all_format_checks_rate`는 7개 모두 충족한 비율). 출처 이름 언급(`names_source_when_available`)은 인용한 문서의 발행처나 제목이 사례 근거에 있는 답변만 분모로 따로 셉니다(`source_name_applicable_count`). 이름은 사례 파일의 근거에서만 가져오고 만들어 내지 않습니다.
+
 ```bash
 .venv/bin/python scripts/format_compliance_report.py RESULTS_V2.jsonl RESULTS_V3.jsonl \
   --cases data/evaluation/synthetic_tutor_benchmark_v1_1.jsonl
@@ -148,6 +150,7 @@ grounding 상태, 인용 청크, provider usage, reasoning token(제공되는 �
   `--stage live_smoke`. v2는 main(`tutor-v2-personalized-context`, 기존 질의 재작성),
   v3는 T1~T4 적용 브랜치(`tutor-v3-teaching-moves`).
 - Gold 상태: 미승인. 60점 루브릭 점수는 NOT_EVALUATED. 아래는 운영·형식 지표뿐이다.
+- 이 표는 지표가 5개였을 때 계산했다. 7개 기준 수치와 섞지 않는다.
 - 50건 중 27건은 두 버전 모두 근거 검색 결과가 없어(`no_evidence`) 생성 전에 보류됐다.
 
 | 지표 | v2 | v3 |
