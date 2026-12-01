@@ -47,7 +47,9 @@ METRIC_NAMES = (
     "no_admin_fields",
     "no_exclamation_or_emoji",
 )
-# 근거에 발행처나 제목이 있는 답변만 분모로 삼는 지표 (v3.1 출처 이름 규칙).
+# v3.1 출처 이름 규칙: 인용한 근거에 발행처와 제목이 둘 다 있을 때만 분모에 넣고,
+# 본문이 그 발행처와 제목을 둘 다 말해야 통과한다. 하나라도 없으면 프롬프트는
+# "학습자료에는"이라고만 쓰라고 하므로 해당 없음(None)이다.
 SOURCE_NAME_METRIC = "names_source_when_available"
 
 
@@ -81,7 +83,7 @@ def sentences(text: str) -> list[str]:
 def analyze_answer(
     answer: str,
     internal_ids: Iterable[str] = (),
-    source_names: Iterable[str] = (),
+    source_pairs: Iterable[tuple[str, str]] = (),
 ) -> AnswerFormat:
     lines = _lines(answer)
     citation_last = bool(lines) and bool(_CITATION_LINE.match(lines[-1]))
@@ -106,9 +108,18 @@ def analyze_answer(
         identifier.strip() and identifier.strip().casefold() in body_folded
         for identifier in internal_ids
     )
-    names = [name.strip() for name in source_names if name and name.strip()]
+    pairs = [
+        (publisher.strip(), title.strip())
+        for publisher, title in source_pairs
+        if publisher and publisher.strip() and title and title.strip()
+    ]
     names_source = (
-        any(name.casefold() in body_folded for name in names) if names else None
+        any(
+            publisher.casefold() in body_folded and title.casefold() in body_folded
+            for publisher, title in pairs
+        )
+        if pairs
+        else None
     )
     return AnswerFormat(
         citation_on_last_line=citation_last and not citation_elsewhere,
@@ -156,12 +167,15 @@ _EVIDENCE_KEYS = (
 )
 
 
-def case_source_names(
+def case_source_pairs(
     case: Mapping[str, Any], cited_document_ids: Iterable[str]
-) -> list[str]:
-    """인용된 문서의 발행처·제목. 사례 근거에 없는 이름은 만들지 않는다."""
+) -> list[tuple[str, str]]:
+    """인용된 문서 중 발행처와 제목이 둘 다 있는 것의 (발행처, 제목).
+
+    사례 근거에 없는 이름은 만들지 않는다. 하나만 있는 문서는 넣지 않는다.
+    """
     cited = {str(item) for item in cited_document_ids if item}
-    names: list[str] = []
+    pairs: list[tuple[str, str]] = []
     for key in _EVIDENCE_KEYS:
         for item in case.get(key) or []:
             if not isinstance(item, Mapping):
@@ -169,11 +183,15 @@ def case_source_names(
             document_id = item.get("documentId") or item.get("document_id")
             if str(document_id) not in cited:
                 continue
-            for field in ("publisher", "title"):
-                value = item.get(field)
-                if isinstance(value, str) and value.strip():
-                    names.append(value.strip())
-    return list(dict.fromkeys(names))
+            publisher, title = item.get("publisher"), item.get("title")
+            if (
+                isinstance(publisher, str)
+                and publisher.strip()
+                and isinstance(title, str)
+                and title.strip()
+            ):
+                pairs.append((publisher.strip(), title.strip()))
+    return list(dict.fromkeys(pairs))
 
 
 def summarize(
@@ -204,7 +222,7 @@ def summarize(
         result = analyze_answer(
             str(row["answer"]),
             case_internal_ids(case),
-            case_source_names(case, cited_ids),
+            case_source_pairs(case, cited_ids),
         )
         if result.names_source_when_available is not None:
             name_applicable += 1
