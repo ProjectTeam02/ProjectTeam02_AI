@@ -9,7 +9,7 @@ from pathlib import Path
 
 from app.evaluation.format_compliance import (
     analyze_answer,
-    case_source_names,
+    case_source_pairs,
     summarize,
 )
 
@@ -161,13 +161,30 @@ def test_v3_shaped_answer_passes_new_checks():
 
 
 def test_source_name_check_uses_only_cited_documents():
-    names = case_source_names(CASE_WITH_NAMES, ["DOC-RATE"])
-    assert names == ["한국은행", "기준금리"]
-    assert analyze_answer(NAMED, source_names=names).names_source_when_available
+    pairs = case_source_pairs(CASE_WITH_NAMES, ["DOC-RATE"])
+    assert pairs == [("한국은행", "기준금리")]
+    assert analyze_answer(NAMED, source_pairs=pairs).names_source_when_available
     # 인용하지 않은 문서(KDI·환율)의 이름은 요구하지 않는다.
-    other = case_source_names(CASE_WITH_NAMES, ["DOC-OTHER"])
-    assert analyze_answer(GOOD, source_names=other).names_source_when_available is False
-    assert case_source_names(CASE_WITH_NAMES, []) == []
+    other = case_source_pairs(CASE_WITH_NAMES, ["DOC-OTHER"])
+    assert analyze_answer(GOOD, source_pairs=other).names_source_when_available is False
+    assert case_source_pairs(CASE_WITH_NAMES, []) == []
+
+
+def test_source_name_needs_both_publisher_and_title():
+    # 프롬프트는 발행처나 제목이 '(없음)'이면 "학습자료에는"이라고만 쓰게 한다.
+    title_only = {"corpus": [{"documentId": "D", "title": "기준금리"}]}
+    publisher_only = {"corpus": [{"documentId": "D", "publisher": "한국은행"}]}
+    blank = {"corpus": [{"documentId": "D", "title": " ", "publisher": "한국은행"}]}
+    for case in (title_only, publisher_only, blank):
+        assert case_source_pairs(case, ["D"]) == []
+        result = analyze_answer(GOOD, source_pairs=case_source_pairs(case, ["D"]))
+        assert result.names_source_when_available is None
+
+    # 둘 다 있으면 본문이 발행처와 제목을 모두 말해야 통과한다.
+    pair = [("한국은행", "통화정책")]
+    assert analyze_answer(GOOD, source_pairs=pair).names_source_when_available is False
+    named = analyze_answer(NAMED, source_pairs=[("한국은행", "기준금리")])
+    assert named.names_source_when_available
 
 
 def test_admin_fields_are_detected():
@@ -194,6 +211,8 @@ def test_summarize_reports_source_name_rate_with_its_own_denominator():
         # C3의 근거 이름(KDI, 통화정책)은 본문에 없다.
         row(GOOD, case_id="C3", citations=[{"document_id": "DOC-RATE"}]),
         row(GOOD, case_id="C2", citations=[{"document_id": "DOC-RATE"}]),
+        # C4는 제목만 있어 분모에서 빠진다.
+        row(GOOD, case_id="C4", citations=[{"document_id": "DOC-RATE"}]),
     ]
     case_c3 = {
         "caseId": "C3",
@@ -202,9 +221,15 @@ def test_summarize_reports_source_name_rate_with_its_own_denominator():
         ],
     }
     summary = summarize(
-        rows, {"C1": CASE_WITH_NAMES, "C2": {"caseId": "C2"}, "C3": case_c3}
+        rows,
+        {
+            "C1": CASE_WITH_NAMES,
+            "C2": {"caseId": "C2"},
+            "C3": case_c3,
+            "C4": {"corpus": [{"documentId": "DOC-RATE", "title": "기준금리"}]},
+        },
     )
-    # C2는 근거 이름이 없어 분모에서 빠진다.
+    # C2·C4는 발행처와 제목이 둘 다 있지 않아 분모에서 빠진다.
     assert summary["source_name_applicable_count"] == 2
     assert summary["names_source_when_available"] == 0.5
     assert summary["format"]["no_admin_fields"] == 1.0
