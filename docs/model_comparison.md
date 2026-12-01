@@ -128,3 +128,45 @@ grounding 상태, 인용 청크, provider usage, reasoning token(제공되는 �
 이 실행기는 모델별 응답을 생성하고 운영 로그를 남기는 단계까지 담당합니다.
 정확성·grounding·오개념 진단·개인화·교수 전략 점수는 검수된 gold 필드와 별도
 평가기를 연결한 뒤 산출해야 하며, 현재 구현은 점수를 임의로 만들지 않습니다.
+
+## 형식 준수 지표 (LLM 없음)
+
+`scripts/format_compliance_report.py`는 결과 JSONL을 `(prompt_version, model_id)`별로
+묶어 건수와 비율만 출력합니다(`app/evaluation/format_compliance.py`). 보류 판정은
+`grounding_status`로 하고, 형식 지표의 분모는 보류되지 않은 답변입니다. 프롬프트
+버전이 다르면 `--output`을 따로 써야 합니다. 결과 저장소는 `(case_id, model_id, mode)`로
+완료를 판단하므로 같은 파일에 이어 쓰면 새 버전 실행이 건너뛰어집니다.
+
+```bash
+.venv/bin/python scripts/format_compliance_report.py RESULTS_V2.jsonl RESULTS_V3.jsonl \
+  --cases data/evaluation/synthetic_tutor_benchmark_v1_1.jsonl
+```
+
+## 프롬프트 버전 예비 비교 (2026-12-01, 비Gold)
+
+- 조건: `google/gemini-3.1-flash-lite`, `synthetic_tutor_benchmark_v1_1` 50건(합성 근거),
+  `--stage live_smoke`. v2는 main(`tutor-v2-personalized-context`, 기존 질의 재작성),
+  v3는 T1~T4 적용 브랜치(`tutor-v3-teaching-moves`).
+- Gold 상태: 미승인. 60점 루브릭 점수는 NOT_EVALUATED. 아래는 운영·형식 지표뿐이다.
+- 50건 중 27건은 두 버전 모두 근거 검색 결과가 없어(`no_evidence`) 생성 전에 보류됐다.
+
+| 지표 | v2 | v3 |
+|---|---:|---:|
+| 근거가 검색된 사례 | 23 | 23 |
+| 그중 전달(GROUNDED) | 4 | 22 |
+| 전체 보류율(50건 기준) | 0.92 | 0.56 |
+| 형식 5개 항목 모두 충족(전달된 답변 기준) | 0.00 | 0.95 |
+| 출처 줄이 마지막 줄 | 1.00 | 1.00 |
+| 확인 질문 1개(출처 줄 직전) | 0.50 | 0.95 |
+| 문장 수 4~7 | 0.50 | 1.00 |
+| 마크다운 없음 | 0.00 | 1.00 |
+| 내부 식별자 비노출 | 1.00 | 1.00 |
+| 문장 수 중앙값 | 13 | 5 |
+| 평균 입력 토큰(재작성 포함, 생성된 행) | 560 | 1,787 |
+| 평균 출력 토큰 | 374 | 173 |
+| 지연 p50 / p95 (ms) | 2,443 / 2,866 | 1,558 / 1,819 |
+| 추정 비용 합계 (USD, 카탈로그 단가) | 0.0336 | 0.0347 |
+
+v2는 전달된 답변이 4건뿐이라 v2 형식 비율의 표본이 작다. 비용은 카탈로그 단가로 계산한
+추정치이며 실제 청구액이 아니다. 근거가 검색된 23건에서 v2가 19건을 보류한 원인(출처 누락 또는
+겹침 부족)은 결과 행에 남지 않아 확인하지 못했다.
