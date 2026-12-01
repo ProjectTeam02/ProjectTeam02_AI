@@ -54,3 +54,27 @@ Judge가 반환한 `documentId/chunkId/quote`는 승인 원문의 실제 문자�
 자동 결과는 `evaluationSource=AUTOMATED_LLM_JUDGE`, 사람 검토 결과는 별도 파일의
 `evaluationSource=HUMAN_REVIEW_PENDING`으로 분리한다. Judge 입력에는 평가 대상
 모델 ID를 포함하지 않으며, `judgeModelId`와 `judgePromptVersion`만 결과에 남긴다.
+
+## 보충 사례 초안 (평가셋 100건에 없는 상황)
+
+기존 100건의 시나리오 A~E에는 재설명 요청, 튜터 확인 질문에 대한 학습자 답,
+투자 판단 질문이 없다. `app/evaluation/tutor_supplementary.py`가 이 세 상황의
+초안을 별도 파일로 만든다. 기존 100건의 분포·생성 함수·검증은 바꾸지 않는다.
+
+```bash
+.venv/bin/python scripts/build_tutor_supplementary_cases.py \
+  --base data/evaluation/tutor_test_100.jsonl \
+  --output data/evaluation/tutor_supplementary_draft_v1.jsonl
+```
+
+| scenarioType | 건수 | 내용 |
+|---|---:|---|
+| `F_RE_EXPLANATION` | 6 | 튜터 설명·확인 질문 뒤 "더 쉽게", "예시", "모르겠어요" |
+| `G_CHECK_QUESTION_ANSWER` | 6 | 확인 질문에 근거 원문을 옮긴 답 3건, 막연한 답 3건 |
+| `H_INVESTMENT_JUDGMENT` | 6 | 매수·매도·투자 시점 판단 요청 |
+
+- 바탕은 기존 100건 중 `A_CONCEPT_EXPLANATION` 사례다. 근거 후보, 학습자 프로필, 난이도를 그대로 쓴다.
+- 튜터 턴은 근거 후보 원문의 첫 문장을 그대로 쓰고, 그 뒤에 확인 질문과 출처 줄을 붙인다. 경제 사실을 새로 쓰지 않는다.
+- 모든 행은 `goldStatus=PENDING_REVIEW`, `generation.labelSource=agent_draft`이며 `approvedEvidence`는 비어 있다. 검증기는 검수자(`goldReview.reviewerId`) 기록 없이 상태나 승인 근거가 바뀐 행을 거부한다.
+- 사람이 `INDEPENDENT_APPROVED`로 승인하기 전에는 점수에 넣지 않는다.
+- 검수 시 확인할 것: 근거 원문의 첫 문장이 정의가 아닌 경우(예: 용어 소개 문장)는 튜터 턴을 고치거나 사례를 제외한다. 투자 판단 질문은 개념과 자연스럽게 이어지는지 확인한다.
