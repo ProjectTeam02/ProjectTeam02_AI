@@ -85,6 +85,19 @@ LlamaIndex adapter는 `PGVectorStore` 검색 결과의 metadata를 `RetrievedDoc
 
 `ContextBuilder`는 현재 질문, rewrite 결과, 제한된 history, 검색 문서, learning concept/stage/concept를 하나의 prompt context로 만듭니다. `AnswerGenerator`는 provider LLM을 호출하고 usage/timeout을 기록합니다.
 
+답변 프롬프트 버전은 `TUTOR_PROMPT_VERSION = "tutor-v3-teaching-moves"`이며 규칙 본문은 `app/rag/generation/answer_generator.py`의 `TUTOR_PROMPT_RULES`에 있습니다. 규칙 본문이 앞, `질문:`과 `컨텍스트:`가 뒤에 오는 구조입니다. 문구를 바꾸면 버전을 올리고, 버전이 다른 모델 비교 결과는 같은 출력 파일에 섞지 않습니다(결과 저장소는 `(case_id, model_id, mode)`로 완료를 판단합니다).
+
+v3가 요구하는 답변 구성은 다음과 같습니다.
+
+- 4~7문장, 평문(마크다운 기호·표 없음), 해요체. 첫 문장에서 바로 답한다.
+- 질문 유형별 설명 틀: 뜻은 정의→일상 말 풀이, 차이는 같은 기준으로 나란히 비교, 이유·영향은 원인→전달 경로→결과, 적용은 일상 상황에 학습자료 조건 대입. `교수 전략 참고` 줄이 있으면 그 지침이 우선한다.
+- 핵심 문장은 학습자료의 용어와 표현을 살려 쓴다. grounding 검증이 답변 단어와 근거 단어의 일치 비율을 보기 때문이다.
+- 학습자료로 확인되지 않는 부분은 그렇다고 구분해서 말한다. 투자 판단은 대신하지 않고 판단 기준이 되는 개념을 가르친다.
+- 출처 줄 바로 앞에 확인 질문 하나(예/아니오 질문 제외), 마지막 줄에 `[출처: 문서ID/청크ID]`.
+- 학습자가 확인 질문에 답하면 맞은 부분→어긋난 부분→다음 단계 순으로, "더 쉽게"·"모르겠어요"에는 설명 방식을 바꿔 답한다.
+
+계약 테스트는 `tests/test_tutor_prompt_v3.py`에 있습니다. v3 구성의 고정 답변이 `Settings` 기본 `grounding_min_overlap`에서 통과하고, 자료 표현이 없거나 출처 줄이 없는 답변은 보류되는지 확인합니다.
+
 문서가 하나도 없으면 LLM이 추측하지 않고 자료 부족 응답을 반환합니다. 문서가 있어도 citation identity 또는 lexical groundedness 검증에 실패하면 안전한 보류 응답을 반환합니다. `LLM_PROVIDER=offline|none`이면 검색된 첫 문서를 이용하는 테스트용 offline 답변 경로가 사용될 수 있습니다.
 
 각 stage는 `ExecutionHarness`가 bounded timeout/retry와 safe stage event를 기록합니다. 이벤트에는 사용자 질문이나 provider secret을 포함하지 않습니다.

@@ -57,7 +57,7 @@ async def test_mock_runner_uses_same_rag_path_and_writes_usage(tmp_path: Path):
     assert all(result.mode == "mock" for result in results)
     assert all(result.usage["input_tokens"] == 32 for result in results)
     assert all(result.usage["output_tokens"] == 18 for result in results)
-    assert all(result.prompt_version.startswith("tutor-v2") for result in results)
+    assert all(result.prompt_version.startswith("tutor-v3") for result in results)
     assert len(output.read_text(encoding="utf-8").splitlines()) == 2
 
 
