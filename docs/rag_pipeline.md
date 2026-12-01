@@ -89,7 +89,7 @@ LlamaIndex adapter는 `PGVectorStore` 검색 결과의 metadata를 `RetrievedDoc
 
 ## 5. Context와 generation
 
-`ContextBuilder`는 현재 질문, rewrite 결과, 제한된 history, 검색 문서, learning concept/stage/concept를 하나의 prompt context로 만듭니다. `AnswerGenerator`는 provider LLM을 호출하고 usage/timeout을 기록합니다.
+`ContextBuilder`는 현재 질문, rewrite 결과, 제한된 history, 검색 문서, learning concept/stage/concept를 하나의 prompt context로 만듭니다. Backend `verifiedContext`가 `VERIFIED`이고 `title`이 있으면 `[현재 학습 상태]`에 `학습 개념 이름=`을 추가합니다(`shortDefinition`은 넣지 않음). `AnswerGenerator`는 provider LLM을 호출하고 usage/timeout을 기록합니다.
 
 답변 프롬프트 버전은 `TUTOR_PROMPT_VERSION = "tutor-v3-teaching-moves"`이며 규칙 본문은 `app/rag/generation/answer_generator.py`의 `TUTOR_PROMPT_RULES`에 있습니다. 규칙 본문이 앞, `질문:`과 `컨텍스트:`가 뒤에 오는 구조입니다. 문구를 바꾸면 버전을 올리고, 버전이 다른 모델 비교 결과는 같은 출력 파일에 섞지 않습니다(결과 저장소는 `(case_id, model_id, mode)`로 완료를 판단합니다).
 
