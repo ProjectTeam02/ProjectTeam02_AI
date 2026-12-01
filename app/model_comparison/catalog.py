@@ -8,6 +8,10 @@ cost is only written when the provider reports token usage.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from app.core.config import Settings
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,3 +84,44 @@ def select_models(model_ids: list[str] | None = None) -> tuple[ModelSpec, ...]:
     if unknown:
         raise ValueError(f"unknown comparison model(s): {', '.join(unknown)}")
     return tuple(MODEL_BY_ID[model_id] for model_id in requested)
+
+
+PRODUCTION_BASELINE_ROLE = "운영 기준선"
+
+
+def production_baseline_spec(settings: "Settings") -> ModelSpec:
+    """Comparison entry for the tutor model currently configured in Settings.
+
+    The model name comes only from Settings (``TUTOR_LLM_MODEL`` or
+    ``LLM_MODEL``); it is never written in code. Prices are left unknown so
+    cost is computed only from live OpenRouter catalog prices, never guessed.
+    The baseline is not a selection candidate: model-selection gates read
+    ``MODEL_SPECS`` only.
+    """
+
+    tutor = settings.for_tutor()
+    if (tutor.llm_provider or "").strip().lower() != "openrouter":
+        raise ValueError(
+            "production baseline needs the tutor provider to be openrouter; "
+            "the comparison runner only calls OpenRouter"
+        )
+    model_id = (tutor.llm_model or "").strip()
+    if not model_id:
+        raise ValueError("production baseline needs a configured tutor model")
+    return ModelSpec(
+        model_id,
+        f"{PRODUCTION_BASELINE_ROLE} ({model_id})",
+        PRODUCTION_BASELINE_ROLE,
+        0,  # unknown here; the live run reads it from the OpenRouter catalog
+    )
+
+
+def with_production_baseline(
+    specs: tuple[ModelSpec, ...], settings: "Settings"
+) -> tuple[ModelSpec, ...]:
+    """Put the Settings tutor model first, without duplicating a candidate."""
+
+    baseline = production_baseline_spec(settings)
+    if any(spec.model_id == baseline.model_id for spec in specs):
+        return specs
+    return (baseline, *specs)

@@ -18,8 +18,9 @@ from pathlib import Path
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from app.core.config import get_settings
 from app.evaluation.tutor_gold import validate_tutor_gold
-from app.model_comparison.catalog import select_models
+from app.model_comparison.catalog import select_models, with_production_baseline
 from app.model_comparison.io import load_cases, write_template
 from app.model_comparison.openrouter_catalog import OpenRouterCatalogClient
 from app.model_comparison.runner import ComparisonBudget, ModelComparisonRunner
@@ -44,6 +45,15 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         dest="models",
         help="restrict the run to one or more catalog model IDs",
+    )
+    parser.add_argument(
+        "--include-production-baseline",
+        action="store_true",
+        help=(
+            "also run the tutor model configured in Settings (TUTOR_LLM_MODEL, "
+            "else LLM_MODEL) as a non-candidate baseline; cost stays null unless "
+            "the live OpenRouter catalog reports its prices"
+        ),
     )
     parser.add_argument("--max-cases", type=int, default=None)
     parser.add_argument(
@@ -137,6 +147,12 @@ async def run(args: argparse.Namespace) -> int:
             )
     cases = load_cases(args.input)
     specs = select_models(args.models)
+    if args.include_production_baseline:
+        try:
+            specs = with_production_baseline(specs, get_settings())
+        except ValueError as exc:
+            raise SystemExit(f"production baseline: {exc}") from exc
+        print(f"production baseline model (from Settings): {specs[0].model_id}")
     metadata = {}
     if args.execute:
         try:

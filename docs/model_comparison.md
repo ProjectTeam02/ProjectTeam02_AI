@@ -120,6 +120,24 @@ OPENROUTER_API_KEY=... .venv/bin/python scripts/compare_tutor_models.py \
   --max-cases 5
 ```
 
+### 운영 모델 기준선
+
+`--include-production-baseline`을 주면 Settings의 튜터 모델(`TUTOR_LLM_MODEL`, 없으면 `LLM_MODEL`)을 비교 대상
+맨 앞에 기준선으로 넣습니다. 모델 이름은 코드에 없고 Settings에서만 읽습니다.
+
+- 기준선은 선정 후보가 아닙니다. 모델 선정 게이트(`app/evaluation/model_selection.py`)는 카탈로그 5개 모델만 봅니다.
+- 카탈로그에 단가가 없으므로 비용은 live 실행에서 OpenRouter 카탈로그가 단가를 줄 때만 계산하고, 아니면 `null`입니다.
+- 튜터 provider가 `openrouter`가 아니면 실행하지 않습니다(비교 실행기는 OpenRouter만 호출).
+- 후보와 같은 모델이면 한 번만 실행합니다.
+- 로컬 실행은 로컬 `.env`를 읽습니다. 운영과 같은 모델로 비교하려면 운영 SSM 값을 명시합니다.
+
+```bash
+TUTOR_LLM_PROVIDER=openrouter TUTOR_LLM_MODEL=<운영 SSM의 TUTOR_LLM_MODEL> \
+  .venv/bin/python scripts/compare_tutor_models.py CASES.jsonl \
+  --include-production-baseline --stage live_smoke --execute \
+  --max-cases 20 --max-cost-usd 0.5 --output reports/model_comparison/g2_<날짜>.jsonl
+```
+
 결과 행에는 모델 ID, 모드, 상태, 전체 지연시간, 입력 hash, prompt version,
 grounding 상태, 인용 청크, provider usage, reasoning token(제공되는 경우),
 계산 가능한 비용, 안전한 오류 유형/코드가 들어갑니다. 원문 프롬프트는
