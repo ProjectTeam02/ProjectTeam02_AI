@@ -44,9 +44,15 @@ sequenceDiagram
 
 ## 2. Query rewriting
 
-`app/rag/retrieval/query_rewriter.py`의 `QueryRewriter`는 모든 질문을 무조건 바꾸지 않습니다. `그게`, `그럼`, `어떤 영향` 같은 후속 질문 marker와 이전 대화가 있을 때만 rewrite를 시도합니다.
+`app/rag/retrieval/query_rewriter.py`의 `QueryRewriter`는 모든 질문을 무조건 바꾸지 않습니다. 이전 대화가 있고 다음 중 하나일 때만 rewrite를 시도하며, 이유는 trace의 `reason`에 남습니다.
 
-- LLM이 있으면 짧은 독립 질문 prompt를 호출
+- `context_dependent_follow_up`: `그게`, `그럼`, `어떤 영향` 같은 후속 질문 marker
+- `re_explanation_request`: "더 쉽게", "다시 설명", "예시", "모르겠어요" 같은 재설명 요청
+- `answer_to_check_question`: 직전 튜터 말이 확인 질문으로 끝남(`[출처: …]` 표기를 떼고 판단)
+
+뒤의 두 경우는 현재 입력에 최근 대화에 없는 단어(새 주제어)가 있으면 적용하지 않습니다. 조사와 ㄴ/ㄹ/ㅁ/ㅂ 받침을 떼어 비교하고, 요청·맞장구 표현은 주제어로 보지 않습니다. 확인 질문 뒤에 "환율이 뭐야?"처럼 새 주제를 물으면 이전 주제와 섞지 않습니다. 반대로 대화에 없던 동사 활용형이 들어간 답(예: "내려갈 것 같아요")은 보수적으로 원문 그대로 검색합니다.
+
+- LLM이 있으면 독립 질문 prompt(확인 질문에 대한 답·재설명 요청 처리 포함)를 호출. 이 두 경우가 추가되어 재작성 LLM 호출이 걸리는 턴이 늘어납니다
 - LLM 호출 실패/timeout이면 deterministic하게 이전 user question의 주제와 현재 질문을 결합
 - rewrite가 필요하지 않으면 원문을 그대로 사용
 
