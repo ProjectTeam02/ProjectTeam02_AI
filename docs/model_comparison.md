@@ -125,6 +125,18 @@ grounding 상태, 인용 청크, provider usage, reasoning token(제공되는 �
 계산 가능한 비용, 안전한 오류 유형/코드가 들어갑니다. 원문 프롬프트는
 결과에 저장하지 않습니다.
 
+답변 생성 호출의 시간도 따로 남깁니다(`app/model_comparison/timing.py`, 비교 실행기 전용).
+
+| 항목 | 뜻 |
+|---|---|
+| `ttft_ms` | 생성 요청을 보낸 뒤 첫 출력 조각이 올 때까지(ms). 스트리밍으로 받을 수 없는 어댑터이면 `null` |
+| `generation_ms` | 생성 요청을 보낸 뒤 마지막 조각까지(ms). `latency_ms`는 검색·검증까지 포함한 전체 시간 |
+| `output_tokens_per_second` | provider usage의 출력 토큰 수 ÷ 첫 조각 이후 시간. usage가 없으면 `null`(추정하지 않음) |
+
+생성은 스트리밍으로 받고(`stream_options.include_usage` 요청), 받은 조각을 합쳐 기존과 같은 답변 문자열·usage로
+넘깁니다. 운영 경로(`AnswerGenerator`, 내부 API)는 스트리밍을 쓰지 않으며 바뀌지 않습니다. 모델 선정의
+`liveOperations` 게이트는 `ttft_ms` 값이 `null`이 아닌 live 성공 행이 있어야 TTFT를 측정한 것으로 봅니다.
+
 이 실행기는 모델별 응답을 생성하고 운영 로그를 남기는 단계까지 담당합니다.
 정확성·grounding·오개념 진단·개인화·교수 전략 점수는 검수된 gold 필드와 별도
 평가기를 연결한 뒤 산출해야 하며, 현재 구현은 점수를 임의로 만들지 않습니다.

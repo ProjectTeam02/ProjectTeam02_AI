@@ -164,6 +164,10 @@ class ComparisonResult:
     provider_status: int | None = None
     model_metadata: dict[str, Any] | None = None
     context_variant: str | None = None
+    # Streaming timing of the answer-generation call. None when not measured.
+    ttft_ms: int | None = None
+    generation_ms: int | None = None
+    output_tokens_per_second: float | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -173,6 +177,9 @@ class ComparisonResult:
             "mode": self.mode,
             "status": self.status,
             "latency_ms": self.latency_ms,
+            "ttft_ms": self.ttft_ms,
+            "generation_ms": self.generation_ms,
+            "output_tokens_per_second": self.output_tokens_per_second,
             "input_hash": self.input_hash,
             "prompt_version": self.prompt_version,
             "answer": self.answer,

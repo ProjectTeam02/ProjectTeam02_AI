@@ -91,7 +91,10 @@ def _model_summary(
             else None
         ),
         "actualCostUsd": round(sum(costs), 8) if costs else None,
-        "ttftAvailable": any("ttft_ms" in row for row in successful_live),
+        # A key with a null value is not a measurement (non-streaming adapter).
+        "ttftAvailable": any(
+            row.get("ttft_ms") is not None for row in successful_live
+        ),
         "latencySampleCount": len(latency),
         "latencyP50Ms": _percentile(latency, 0.50),
         "latencyP95Ms": _percentile(latency, 0.95),
