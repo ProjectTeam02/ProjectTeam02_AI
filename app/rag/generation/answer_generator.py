@@ -10,6 +10,8 @@ from app.rag.memory.context_builder import ContextBundle
 
 logger = logging.getLogger(__name__)
 TUTOR_PROMPT_VERSION = "tutor-v3.1-teaching-moves"
+# provider가 출력 상한에 닿아 멈췄을 때 돌려주는 종료 사유 값.
+_LENGTH_FINISH_REASONS = frozenset({"length", "max_tokens"})
 
 # 답변 프롬프트 규칙 본문. 문구를 바꾸면 TUTOR_PROMPT_VERSION도 올린다.
 TUTOR_PROMPT_RULES = (
@@ -123,11 +125,15 @@ class AnswerGenerator:
         self.settings = settings or get_settings()
         self.llm = llm
         self.last_usage: dict | None = None
+        # 마지막 요청의 답변이 잘렸는지. True/False, provider가 종료 사유를
+        # 주지 않았고 글자 수 자르기도 없었으면 None.
+        self.last_output_truncated: bool | None = None
         self.model_id = getattr(llm, "model_id", self.settings.llm_model)
 
     async def generate(self, query: str, context: ContextBundle | str) -> str:
         # 함수 역할: 입력을 처리하고 필요한 결과를 반환합니다.
         self.last_usage = None
+        self.last_output_truncated = None
         if self.llm is None:
             return self._offline_answer(query, context)
 
@@ -145,7 +151,13 @@ class AnswerGenerator:
             answer = getattr(response, "text", str(response)).strip()
             if not answer:
                 raise GenerationError("LLM returned an empty answer")
-            return answer[: self.settings.llm_max_output_tokens * 5]
+            limit = self.settings.llm_max_output_tokens * 5
+            finish_reason = self._extract_finish_reason(response)
+            if len(answer) > limit or finish_reason in _LENGTH_FINISH_REASONS:
+                self.last_output_truncated = True
+            elif finish_reason is not None:
+                self.last_output_truncated = False
+            return answer[:limit]
         except asyncio.TimeoutError as exc:
             raise GenerationTimeoutError("LLM response timed out") from exc
         except GenerationError:
@@ -168,6 +180,27 @@ class AnswerGenerator:
         if isinstance(usage, dict):
             return dict(usage)
         return None
+
+    @staticmethod
+    def _extract_finish_reason(response) -> str | None:
+        """OpenAI 호환 응답의 첫 choice 종료 사유. 없으면 None."""
+        raw = getattr(response, "raw", None)
+        if isinstance(raw, dict):
+            choices = raw.get("choices")
+        else:
+            choices = getattr(raw, "choices", None)
+        if not choices:
+            return None
+        try:
+            first = choices[0]
+        except (IndexError, KeyError, TypeError):
+            return None
+        reason = (
+            first.get("finish_reason")
+            if isinstance(first, dict)
+            else getattr(first, "finish_reason", None)
+        )
+        return str(reason).casefold() if isinstance(reason, str) and reason else None
 
     @staticmethod
     def _prompt(query: str, context: ContextBundle | str) -> str:

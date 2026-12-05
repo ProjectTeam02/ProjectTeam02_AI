@@ -6,6 +6,18 @@ from dataclasses import dataclass
 
 from app.rag.retrieval.types import RetrievedDocument
 
+# 보류 사유 코드. 로그(tutor_grounding)에만 남고 응답 스키마에는 나가지 않는다.
+# 검증기가 정하는 사유는 아래 순서에서 처음 해당하는 하나다.
+HOLD_CITATION_MISSING = "CITATION_MISSING"
+HOLD_CITATION_UNREADABLE = "CITATION_UNREADABLE"
+HOLD_CITATION_UNKNOWN_ID = "CITATION_UNKNOWN_ID"
+HOLD_CITATION_NOT_APPROVED = "CITATION_NOT_APPROVED"
+HOLD_OVERLAP_INSUFFICIENT = "OVERLAP_INSUFFICIENT"
+HOLD_NONE = "NONE"
+# 검증보다 앞에서 파이프라인이 정하는 사유.
+HOLD_RETRIEVAL_BLOCKED = "RETRIEVAL_BLOCKED"
+HOLD_NO_EVIDENCE = "NO_EVIDENCE"
+
 
 @dataclass(slots=True)
 class CitationValidationResult:
@@ -14,6 +26,24 @@ class CitationValidationResult:
     grounded: bool
     citations: list[RetrievedDocument]
     unsupported_references: list[str]
+    # 진단용 값. 위 네 필드의 판정에는 영향을 주지 않는다.
+    hold_reason: str = HOLD_NONE
+    marker_count: int = 0  # 출처 표기("출처:"/"source:") 수
+    parsed_count: int = 0  # 문서ID/청크ID로 읽은 인용 수
+    matched_count: int = 0  # 검색 결과와 일치한 인용 수
+    unknown_document_count: int = 0  # 문서 ID부터 검색 결과에 없는 인용 수
+    unknown_chunk_count: int = 0  # 문서 ID는 있는데 청크 ID가 다른 인용 수
+
+    def diagnostics(self) -> dict[str, object]:
+        """로그에 남길 수 있는 값만 돌려준다. 답변·ID 문자열은 넣지 않는다."""
+        return {
+            "hold_reason": self.hold_reason,
+            "citation_marker_count": self.marker_count,
+            "citation_parsed_count": self.parsed_count,
+            "citation_matched_count": self.matched_count,
+            "citation_unknown_document_count": self.unknown_document_count,
+            "citation_unknown_chunk_count": self.unknown_chunk_count,
+        }
 
 
 class CitationValidator:
@@ -26,6 +56,8 @@ class CitationValidator:
     _citation_pattern = re.compile(
         r"(?:출처|source)\s*:\s*([^\]\s/]+)/([^\]\s]+)", re.IGNORECASE
     )
+    # 표기 존재 여부만 센다. 전각 콜론도 표기로 본다(읽히지 않으면 UNREADABLE).
+    _marker_pattern = re.compile(r"(?:출처|source)\s*[:：]", re.IGNORECASE)
 
     def __init__(self, approved_status: str = "approved", min_overlap: float = 0.08):
         # 함수 역할: 입력을 처리하고 필요한 결과를 반환합니다.
@@ -56,14 +88,36 @@ class CitationValidator:
     ) -> CitationValidationResult:
         # 함수 역할: 입력을 처리하고 필요한 결과를 반환합니다.
         source_by_key = {source.citation_key(): source for source in sources}
+        known_documents = {source.document_id for source in sources}
         references = self._citation_pattern.findall(answer)
+        counts = {
+            "marker_count": len(self._marker_pattern.findall(answer)),
+            "parsed_count": len(references),
+            "matched_count": sum(
+                1 for reference in references if tuple(reference) in source_by_key
+            ),
+            "unknown_document_count": sum(
+                1
+                for document_id, chunk_id in references
+                if (document_id, chunk_id) not in source_by_key
+                and document_id not in known_documents
+            ),
+            "unknown_chunk_count": sum(
+                1
+                for document_id, chunk_id in references
+                if (document_id, chunk_id) not in source_by_key
+                and document_id in known_documents
+            ),
+        }
         unsupported = [
             f"{document_id}/{chunk_id}"
             for document_id, chunk_id in references
             if (document_id, chunk_id) not in source_by_key
         ]
         if unsupported:
-            return CitationValidationResult(False, False, [], unsupported)
+            return CitationValidationResult(
+                False, False, [], unsupported, HOLD_CITATION_UNKNOWN_ID, **counts
+            )
 
         referenced = []
         seen_keys: set[tuple[str, str]] = set()
@@ -77,10 +131,22 @@ class CitationValidator:
             for source in referenced
             if source.review_status == self.approved_status
         ]
-        if not references or len(approved) != len(referenced):
-            return CitationValidationResult(False, False, approved, [])
+        if not references:
+            reason = (
+                HOLD_CITATION_UNREADABLE
+                if counts["marker_count"]
+                else HOLD_CITATION_MISSING
+            )
+            return CitationValidationResult(
+                False, False, approved, [], reason, **counts
+            )
+        if len(approved) != len(referenced):
+            return CitationValidationResult(
+                False, False, approved, [], HOLD_CITATION_NOT_APPROVED, **counts
+            )
         grounded = self._has_claim_overlap(answer, approved)
-        return CitationValidationResult(True, grounded, approved, [])
+        reason = HOLD_NONE if grounded else HOLD_OVERLAP_INSUFFICIENT
+        return CitationValidationResult(True, grounded, approved, [], reason, **counts)
 
     def _has_claim_overlap(self, answer: str, sources: list[RetrievedDocument]) -> bool:
         # 함수 역할: 입력을 처리하고 필요한 결과를 반환합니다.
