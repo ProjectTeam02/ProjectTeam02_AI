@@ -7,7 +7,11 @@ from time import perf_counter
 
 from app.core.config import get_settings
 from app.rag.generation.answer_generator import AnswerGenerator
-from app.rag.grounding.citation_validator import CitationValidator
+from app.rag.grounding.citation_validator import (
+    HOLD_NO_EVIDENCE,
+    HOLD_RETRIEVAL_BLOCKED,
+    CitationValidator,
+)
 from app.rag.harness import ExecutionHarness, StageContract
 from app.rag.memory.context_builder import ContextBuilder
 from app.rag.memory.history_manager import HistoryManager
@@ -28,6 +32,8 @@ class RAGResult:
     grounded: bool = False
     history_from_seq: int | None = None
     trace: list[dict[str, object]] | None = None
+    # 보류 사유와 건수 등 로그용 진단값. 질문·답변·ID 문자열은 담지 않는다.
+    grounding: dict[str, object] | None = None
 
 
 class MultiTurnRAG:
@@ -184,9 +190,11 @@ class MultiTurnRAG:
         scope_concept_id = None if verified_scope else concept_id
         scope_stage_id = None if verified_scope else stage_id
         scope_concept_codes = None if verified_scope else concept_codes
-        if verified_context and (
-            verified_status != "verified" or not allowed_document_ids
-        ):
+        retrieval_blocked = bool(
+            verified_context
+            and (verified_status != "verified" or not allowed_document_ids)
+        )
+        if retrieval_blocked:
             documents = []
             trace.append(
                 {
@@ -289,7 +297,38 @@ class MultiTurnRAG:
                 ),
                 "citation_valid": validation.valid,
                 "citation_count": len(validation.citations),
+                "hold_reason": validation.hold_reason,
             }
+        )
+        if retrieval_blocked:
+            hold_reason = HOLD_RETRIEVAL_BLOCKED
+        elif not documents:
+            hold_reason = HOLD_NO_EVIDENCE
+        else:
+            hold_reason = validation.hold_reason
+        grounding = {
+            **validation.diagnostics(),
+            "hold_reason": hold_reason,
+            "verified_context": (
+                "absent"
+                if verified_context is None
+                else "verified"
+                if verified_status == "verified"
+                else "not_verified"
+            ),
+            "allowed_document_count": len(allowed_document_ids),
+            "evidence_document_count": len(
+                {document.document_id for document in documents}
+            ),
+            "evidence_chunk_count": len(documents),
+        }
+        # 범위(VERIFIED의 sourceDocumentIds)가 있으면, 최종 인용 문서가 모두 그 안인지.
+        final_citations = validation.citations if validation.valid else []
+        allowed_set = set(allowed_document_ids)
+        grounding["citations_within_allowed"] = (
+            all(item.document_id in allowed_set for item in final_citations)
+            if verified_scope
+            else None
         )
         if not validation.valid or not validation.grounded:
             # Remove unsupported reference markers. Identity validation cannot
@@ -319,4 +358,5 @@ class MultiTurnRAG:
             grounded=validation.grounded,
             history_from_seq=history_from_seq,
             trace=trace,
+            grounding=grounding,
         )

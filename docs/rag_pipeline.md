@@ -121,6 +121,45 @@ LLM 답변의 `[출처: document_id/chunk_id]` 또는 `[source: ...]` marker를 
 
 최종 응답은 내부 API에서 `groundingStatus`, `sources`, `usage`로 반환됩니다. citation이 유효하지 않으면 `sources=[]`, `grounded=false`가 될 수 있습니다.
 
+### 보류 사유 로그 (`tutor_grounding`)
+
+내부 튜터 요청이 완료되면(`groundingStatus`가 정해지면) `tutor_latency` 다음에 아래 한 줄을 남깁니다. 값은 메시지 안의 JSON이며 응답 스키마에는 나가지 않습니다. 생성 실패·timeout으로 오류 응답이 나간 요청은 `tutor_latency`의 `failure_code`로 봅니다.
+
+```text
+tutor_grounding {"event":"tutor_grounding","request_id":"…","grounding_status":"INSUFFICIENT","hold_reason":"CITATION_UNKNOWN_ID",…}
+```
+
+| 항목 | 뜻 |
+|---|---|
+| `request_id`, `grounding_status` | 요청 ID, 응답의 `groundingStatus` |
+| `hold_reason` | 아래 사유 코드 하나 |
+| `citation_marker_count` | 답변의 출처 표기(`출처:`/`source:`, 전각 콜론 포함) 수 |
+| `citation_parsed_count` | 문서ID/청크ID로 읽은 인용 수 |
+| `citation_matched_count` | 검색 결과의 (문서 ID, 청크 ID)와 일치한 인용 수 |
+| `citation_unknown_document_count` | 문서 ID부터 검색 결과에 없는 인용 수 |
+| `citation_unknown_chunk_count` | 문서 ID는 검색 결과에 있는데 청크 ID가 다른 인용 수 |
+| `verified_context` | `verified` / `not_verified` / `absent` |
+| `allowed_document_count` | VERIFIED일 때 허용된 문서 ID 수(그 밖에는 0) |
+| `evidence_document_count`, `evidence_chunk_count` | 최종 근거의 문서 수, 청크 수 |
+| `citations_within_allowed` | VERIFIED 범위가 있을 때 최종 인용 문서가 모두 `sourceDocumentIds` 안이면 `true`(인용 0개도 `true`), 하나라도 밖이면 `false`, 범위가 없으면 `null` |
+| `output_truncated` | provider 종료 사유가 길이 제한이었거나 `llm_max_output_tokens * 5` 글자 자르기가 실제로 잘랐으면 `true`, 아니면 `false`, provider가 종료 사유를 주지 않았거나 생성 단계를 건너뛰었으면 `null` |
+| `prompt_version`, `model_id` | 답변 프롬프트 버전, 실제 응답한 모델 ID |
+
+`hold_reason`은 처음 해당하는 하나입니다.
+
+| 값 | 뜻 |
+|---|---|
+| `RETRIEVAL_BLOCKED` | `verifiedContext`가 VERIFIED가 아니거나 `sourceDocumentIds`가 비어 검색하지 않음 |
+| `NO_EVIDENCE` | 검색했지만 승인 근거가 0건 |
+| `CITATION_MISSING` | 답변에 출처 표기가 없음 |
+| `CITATION_UNREADABLE` | 표기는 있는데 문서ID/청크ID로 읽힌 것이 없음 |
+| `CITATION_UNKNOWN_ID` | 읽은 ID 가운데 검색 결과에 없는 것이 있음 |
+| `CITATION_NOT_APPROVED` | 인용한 청크의 `review_status`가 승인 값이 아님 |
+| `OVERLAP_INSUFFICIENT` | ID는 맞지만 답변과 인용 근거의 겹침이 `grounding_min_overlap`에 못 미침 |
+| `NONE` | 통과(GROUNDED) |
+
+질문, 답변, 대화 이력, 모델이 답변에 쓴 ID 문자열은 남기지 않습니다. `scripts/summarize_tutor_latency.py`는 `event=tutor_latency`인 줄만 읽으므로 이 줄이 섞여도 결과가 같습니다.
+
 ## 7. 문제 생성 워크플로우
 
 `app/question_generation/service.py`가 승인 근거만으로 QG를 호출하고, 코드
