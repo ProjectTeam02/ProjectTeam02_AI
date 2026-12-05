@@ -143,6 +143,10 @@ grounding 상태, 인용 청크, provider usage, reasoning token(제공되는 �
 계산 가능한 비용, 안전한 오류 유형/코드가 들어갑니다. 원문 프롬프트는
 결과에 저장하지 않습니다.
 
+`grounding`에는 운영 로그 `tutor_grounding`과 같은 보류 사유(`hold_reason`)와 인용 건수, 근거 수가 들어가고,
+`output_truncated`는 답변이 출력 상한이나 글자 수 자르기에 닿았는지(`true`/`false`/`null`)입니다. 항목과 사유 값은
+`docs/rag_pipeline.md` 6절에 있습니다. 이 두 항목이 생기기 전의 결과 파일에는 값이 없습니다.
+
 답변 생성 호출의 시간도 따로 남깁니다(`app/model_comparison/timing.py`, 비교 실행기 전용).
 
 | 항목 | 뜻 |
@@ -173,6 +177,9 @@ grounding 상태, 인용 청크, provider usage, reasoning token(제공되는 �
 .venv/bin/python scripts/format_compliance_report.py RESULTS_V2.jsonl RESULTS_V3.jsonl \
   --cases data/evaluation/synthetic_tutor_benchmark_v1_1.jsonl
 ```
+
+요약에는 `hold_reason_counts`(오류가 아닌 행의 보류 사유별 건수, 통과는 `NONE`, 사유가 없는 옛 행은 `UNRECORDED`)와
+`output_truncated_count`도 들어갑니다.
 
 ## 프롬프트 버전 예비 비교 (2026-12-01, 비Gold)
 
