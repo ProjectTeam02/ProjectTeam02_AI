@@ -1,12 +1,12 @@
 # 파일 역할: LlamaIndex 기반 RAG 검색·생성·메모리·인덱싱 기능을 제공합니다.
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from time import perf_counter
 
 from app.core.config import get_settings
 from app.rag.generation.answer_generator import AnswerGenerator
+from app.rag.grounding.citation_markers import strip_citation_markers
 from app.rag.grounding.citation_validator import (
     HOLD_NO_EVIDENCE,
     HOLD_RETRIEVAL_BLOCKED,
@@ -325,14 +325,10 @@ class MultiTurnRAG:
         if not validation.valid or not validation.grounded:
             # Remove unsupported reference markers. Identity validation cannot
             # prove facts, and an ungrounded answer must not reach the client.
-            for reference in validation.unsupported_references:
-                document_id, chunk_id = reference.split("/", maxsplit=1)
-                pattern = re.compile(
-                    rf"\[(?:출처|source)\s*:\s*{re.escape(document_id)}"
-                    rf"/{re.escape(chunk_id)}\]",
-                    re.IGNORECASE,
+            if validation.unsupported_references:
+                answer = strip_citation_markers(
+                    answer, documents, when=lambda marker: bool(marker.unknown)
                 )
-                answer = pattern.sub("", answer)
             citations = validation.citations if validation.valid else []
             if documents:
                 answer = (
@@ -341,6 +337,8 @@ class MultiTurnRAG:
                 )
         else:
             citations = validation.citations
+            # 앱과 다음 턴이 한 가지 표기만 보도록 표준 형태로 다시 쓴다.
+            answer = validation.normalized_answer or answer
         return RAGResult(
             conversation_id=conversation_id,
             answer=answer,

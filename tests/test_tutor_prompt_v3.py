@@ -8,6 +8,7 @@ from app.rag.generation.answer_generator import (
     TUTOR_PROMPT_VERSION,
     AnswerGenerator,
 )
+from app.rag.grounding.citation_markers import parse_citations
 from app.rag.grounding.citation_validator import CitationValidator
 from app.rag.memory.context_builder import ContextBuilder, ContextBundle
 from app.rag.retrieval.types import RetrievedDocument
@@ -77,7 +78,10 @@ def test_prompt_contains_query_and_context_verbatim():
 def test_prompt_citation_format_is_parsed_by_validator():
     assert "[출처: 문서ID/청크ID]" in TUTOR_PROMPT_RULES
     citation = "[출처: doc-rate-001/chunk-001]"
-    references = CitationValidator._citation_pattern.findall(citation)
+    source = RetrievedDocument(
+        content="x", source="fixture", document_id="doc-rate-001", chunk_id="chunk-001"
+    )
+    references = parse_citations(citation, [source]).references
     assert references == [("doc-rate-001", "chunk-001")]
 
 

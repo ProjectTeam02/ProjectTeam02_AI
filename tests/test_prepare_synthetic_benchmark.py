@@ -41,11 +41,15 @@ def _doc(chunk_id):
     )
 
 
-def test_root_cause_shortened_citation_fails_with_old_ids_and_passes_with_fixed():
+def test_root_cause_shortened_citation_with_old_and_fixed_ids():
+    # 원인: 옛 chunk ID에 "/"가 있어 "[출처: 문서/청크]"를 옛 정규식이 읽지 못했다.
+    # 인용 표기 읽기(S2)부터는 답변의 "SYN-EVID-T01/chunk-0000"이 그 청크 ID와
+    # 글자 그대로 같으므로 청크 ID만 적은 인용으로 읽힌다. 고친 ID도 그대로 통과한다.
     validator = CitationValidator()
     old = validator.validate_and_build(ANSWER, [_doc("SYN-EVID-T01/chunk-0000")])
     new = validator.validate_and_build(ANSWER, [_doc("chunk-0000")])
-    assert old.valid is False
+    assert old.valid is True and old.grounded is True
+    assert [c.chunk_id for c in old.citations] == ["SYN-EVID-T01/chunk-0000"]
     assert new.valid is True and new.grounded is True
 
 

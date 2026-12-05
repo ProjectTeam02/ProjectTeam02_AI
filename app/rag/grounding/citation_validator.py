@@ -4,6 +4,11 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from app.rag.grounding.citation_markers import (
+    normalize_citations,
+    parse_citations,
+    strip_citation_markers,
+)
 from app.rag.retrieval.types import RetrievedDocument
 
 # 보류 사유 코드. 로그(tutor_grounding)에만 남고 응답 스키마에는 나가지 않는다.
@@ -33,6 +38,8 @@ class CitationValidationResult:
     matched_count: int = 0  # 검색 결과와 일치한 인용 수
     unknown_document_count: int = 0  # 문서 ID부터 검색 결과에 없는 인용 수
     unknown_chunk_count: int = 0  # 문서 ID는 있는데 청크 ID가 다른 인용 수
+    # 통과한 답변의 출처 표기를 [출처: 문서ID/청크ID]로 다시 쓴 답변. 보류면 None.
+    normalized_answer: str | None = None
 
     def diagnostics(self) -> dict[str, object]:
         """로그에 남길 수 있는 값만 돌려준다. 답변·ID 문자열은 넣지 않는다."""
@@ -52,12 +59,6 @@ class CitationValidator:
     Matching a document/chunk identifier proves only that the reference came from
     retrieved evidence. It does not replace human or model-based fact checking.
     """
-
-    _citation_pattern = re.compile(
-        r"(?:출처|source)\s*:\s*([^\]\s/]+)/([^\]\s]+)", re.IGNORECASE
-    )
-    # 표기 존재 여부만 센다. 전각 콜론도 표기로 본다(읽히지 않으면 UNREADABLE).
-    _marker_pattern = re.compile(r"(?:출처|source)\s*[:：]", re.IGNORECASE)
 
     def __init__(self, approved_status: str = "approved", min_overlap: float = 0.08):
         # 함수 역할: 입력을 처리하고 필요한 결과를 반환합니다.
@@ -88,32 +89,17 @@ class CitationValidator:
     ) -> CitationValidationResult:
         # 함수 역할: 입력을 처리하고 필요한 결과를 반환합니다.
         source_by_key = {source.citation_key(): source for source in sources}
-        known_documents = {source.document_id for source in sources}
-        references = self._citation_pattern.findall(answer)
+        parsed = parse_citations(answer, sources)
+        references = parsed.references
+        unknown_known_document = parsed.unknown_known_document
         counts = {
-            "marker_count": len(self._marker_pattern.findall(answer)),
-            "parsed_count": len(references),
-            "matched_count": sum(
-                1 for reference in references if tuple(reference) in source_by_key
-            ),
-            "unknown_document_count": sum(
-                1
-                for document_id, chunk_id in references
-                if (document_id, chunk_id) not in source_by_key
-                and document_id not in known_documents
-            ),
-            "unknown_chunk_count": sum(
-                1
-                for document_id, chunk_id in references
-                if (document_id, chunk_id) not in source_by_key
-                and document_id in known_documents
-            ),
+            "marker_count": len(parsed.markers),
+            "parsed_count": len(references) + len(parsed.unknown),
+            "matched_count": len(references),
+            "unknown_document_count": unknown_known_document.count(False),
+            "unknown_chunk_count": unknown_known_document.count(True),
         }
-        unsupported = [
-            f"{document_id}/{chunk_id}"
-            for document_id, chunk_id in references
-            if (document_id, chunk_id) not in source_by_key
-        ]
+        unsupported = parsed.unknown
         if unsupported:
             return CitationValidationResult(
                 False, False, [], unsupported, HOLD_CITATION_UNKNOWN_ID, **counts
@@ -146,11 +132,19 @@ class CitationValidator:
             )
         grounded = self._has_claim_overlap(answer, approved)
         reason = HOLD_NONE if grounded else HOLD_OVERLAP_INSUFFICIENT
-        return CitationValidationResult(True, grounded, approved, [], reason, **counts)
+        return CitationValidationResult(
+            True,
+            grounded,
+            approved,
+            [],
+            reason,
+            **counts,
+            normalized_answer=normalize_citations(answer, parsed) if grounded else None,
+        )
 
     def _has_claim_overlap(self, answer: str, sources: list[RetrievedDocument]) -> bool:
         # 함수 역할: 입력을 처리하고 필요한 결과를 반환합니다.
-        answer_without_citations = self._citation_pattern.sub("", answer)
+        answer_without_citations = strip_citation_markers(answer)
         answer_tokens = self._tokens(answer_without_citations)
         source_tokens = self._tokens(" ".join(source.content for source in sources))
         if not answer_tokens or not source_tokens:
