@@ -91,7 +91,7 @@ LlamaIndex adapter는 `PGVectorStore` 검색 결과의 metadata를 `RetrievedDoc
 
 `ContextBuilder`는 현재 질문, rewrite 결과, 제한된 history, 검색 문서, learning concept/stage/concept를 하나의 prompt context로 만듭니다. Backend `verifiedContext`가 `VERIFIED`이고 `title`이 있으면 `[현재 학습 상태]`에 `학습 개념 이름=`을 추가합니다(`shortDefinition`은 넣지 않음). `AnswerGenerator`는 provider LLM을 호출하고 usage/timeout을 기록합니다.
 
-답변 프롬프트 버전은 `TUTOR_PROMPT_VERSION = "tutor-v3.1-teaching-moves"`이며 규칙 본문은 `app/rag/generation/answer_generator.py`의 `TUTOR_PROMPT_RULES`에 있습니다. 규칙 본문이 앞, `질문:`과 `컨텍스트:`가 뒤에 오는 구조입니다. 문구를 바꾸면 버전을 올리고, 버전이 다른 모델 비교 결과는 같은 출력 파일에 섞지 않습니다(결과 저장소는 `(case_id, model_id, mode)`로 완료를 판단합니다).
+답변 프롬프트 버전은 `TUTOR_PROMPT_VERSION = "tutor-v3.2-citation-token"`이며 규칙 본문은 `app/rag/generation/answer_generator.py`의 `TUTOR_PROMPT_RULES`에 있습니다. 규칙 본문이 앞, `질문:`과 `컨텍스트:`가 뒤에 오는 구조입니다. 문구를 바꾸면 버전을 올리고, 버전이 다른 모델 비교 결과는 같은 출력 파일에 섞지 않습니다(결과 저장소는 `(case_id, model_id, mode)`로 완료를 판단합니다).
 
 v3가 요구하는 답변 구성은 다음과 같습니다.
 
@@ -102,7 +102,10 @@ v3가 요구하는 답변 구성은 다음과 같습니다.
 - 근거는 발행처와 제목을 본문에서 한 번 이름으로 짚는다("(발행처) 자료의 '(제목)' 항목에는"). 값이 `(없음)`이면 "학습자료에는"이라고만 쓴다. URL·버전·검수·검색방식 같은 관리용 항목은 옮기지 않는다(v3.1).
 - 학습자료로 확인되지 않는 부분은 그렇다고 구분해서 말한다. 투자 판단은 대신하지 않고 판단 기준이 되는 개념을 가르친다.
 - 출처 줄 바로 앞에 확인 질문 하나(예/아니오 질문 제외), 마지막 줄에 `[출처: 문서ID/청크ID]`.
+- 출처 줄은 근거 블록의 `인용표기=` 값을 한 글자도 바꾸지 않고 옮겨 적는다. 여러 자료는 표기를 하나씩 따로, 한 칸 띄워 적고, ID를 조합·축약하거나 자료 이름·주소로 바꾸지 않는다(v3.2).
 - 학습자가 확인 질문에 답하면 맞은 부분→어긋난 부분→다음 단계 순으로, "더 쉽게"·"모르겠어요"에는 설명 방식을 바꿔 답한다.
+
+`ContextBuilder._docs_text`는 근거 문서마다 첫 항목으로 `인용표기=[출처: {문서ID}/{청크ID}]`를 둡니다(v3.2). 모델이 ID를 조립하지 않고 통째로 옮기게 해서 문서 ID를 줄여 쓰거나 12자 해시를 틀리는 일을 줄이려는 것입니다. 기존 항목(`문서ID=`, `청크ID=`, 제목, 발행처 등)과 블록 제목은 그대로이며 `context_max_tokens`와 섹션 우선순위도 바뀌지 않았습니다. 인용표기가 본문보다 앞에 있어 컨텍스트가 예산에 맞춰 잘려도 본문이 일부라도 남은 문서는 인용표기가 온전합니다. 본문 없이 머리 항목 중간에서 잘린 마지막 문서는 인용표기가 잘릴 수 있습니다.
 
 계약 테스트는 `tests/test_tutor_prompt_v3.py`에 있습니다. v3 구성의 고정 답변이 `Settings` 기본 `grounding_min_overlap`에서 통과하고, 자료 표현이 없거나 출처 줄이 없는 답변은 보류되는지 확고, 프롬프트가 가리키는 근거 블록 항목(제목, 발행처, 관리용 항목)이 실제 블록에 있는지, 발행처와 제목을 짚은 답변도 같은 임계값에서 통과하는지 확인합니다.
 

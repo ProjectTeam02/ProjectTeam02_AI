@@ -53,9 +53,10 @@ def _delivered(answer: str) -> bool:
     return result.valid and result.grounded
 
 
-def test_prompt_version_is_v3_1():
-    # v3 본문에 [성격]과 출처 이름 규칙을 더한 개정판이라 버전을 올렸다.
-    assert TUTOR_PROMPT_VERSION == "tutor-v3.1-teaching-moves"
+def test_prompt_version_is_v3_2():
+    # v3.1의 출처 줄 규칙을 근거 블록의 '인용표기=' 값을 그대로 옮기는 규칙으로
+    # 바꾼 개정판이라 버전을 올렸다.
+    assert TUTOR_PROMPT_VERSION == "tutor-v3.2-citation-token"
 
 
 def test_prompt_contains_query_and_context_verbatim():
@@ -162,3 +163,79 @@ def test_answer_naming_publisher_and_title_passes_default_threshold():
     )
     result = _validator().validate_and_build(answer, [_named_document()])
     assert result.valid and result.grounded
+
+
+def _citation_token(docs_text: str, document: RetrievedDocument) -> str:
+    """근거 블록에서 그 문서의 '인용표기=' 값을 블록 글자 그대로 잘라 온다."""
+    start = docs_text.index(f"인용표기=[출처: {document.document_id}/")
+    value_start = start + len("인용표기=")
+    return docs_text[value_start : docs_text.index("]", value_start) + 1]
+
+
+def test_prompt_citation_token_item_exists_in_evidence_block():
+    # 프롬프트가 가리키는 항목 이름('인용표기=')이 ContextBuilder 출력에 실제로 있고,
+    # 문서마다 첫 항목이다. 기존 항목은 그대로 남는다.
+    assert "'인용표기=' 뒤에 [출처: 문서ID/청크ID]" in TUTOR_PROMPT_RULES
+    documents = [_document(), _named_document()]
+    docs_text = ContextBuilder._docs_text(documents)
+    for block in docs_text.split("\n\n"):
+        assert block.startswith("인용표기=[출처: doc-rate-001/chunk-001]; ")
+        assert "; 문서ID=doc-rate-001; 청크ID=chunk-001; " in block
+
+
+def test_copied_citation_token_is_read_by_validator():
+    documents = [
+        _named_document(),
+        RetrievedDocument(
+            content=SOURCE_SENTENCE,
+            source="fixture",
+            document_id="notes/기준 금리.md",
+            chunk_id="notes/기준 금리.md:abc123def456:0",
+            review_status="approved",
+        ),
+    ]
+    docs_text = ContextBuilder._docs_text(documents)
+    tokens = [_citation_token(docs_text, document) for document in documents]
+    answer = (
+        "한국은행 자료의 '기준금리' 항목에는 기준금리는 한국은행이 금융기관과 "
+        "거래할 때 기준이 되는 정책금리라고 나와 있어요.\n"
+        "그래서 기준금리가 오르면 시중 대출금리와 예금금리도 따라 오르는 "
+        "경향이 있어요.\n"
+        "기준금리가 내려가면 예금금리는 어떻게 될지 자기 말로 설명해 볼래요?\n"
+        + " ".join(tokens)
+    )
+    result = _validator().validate_and_build(answer, documents)
+    assert result.hold_reason == "NONE"
+    assert [c.citation_key() for c in result.citations] == [
+        d.citation_key() for d in documents
+    ]
+    # 항목 이름까지 함께 옮겨 적은 경우도 같은 인용으로 읽는다.
+    with_label = answer.replace(tokens[0], "인용표기=" + tokens[0])
+    assert _validator().validate_and_build(with_label, documents).hold_reason == "NONE"
+
+
+def test_citation_token_survives_budget_truncation():
+    # 컨텍스트가 예산에 맞춰 잘려도, 본문이 일부라도 남은 문서는 인용표기가 온전하다.
+    documents = [
+        RetrievedDocument(
+            content=f"{index}번 자료 본문 " + "기준금리 설명 문장. " * 40,
+            source="fixture",
+            document_id=f"doc-{index}",
+            chunk_id=f"doc-{index}:0123456789ab:{index}",
+            review_status="approved",
+        )
+        for index in range(6)
+    ]
+    text = ContextBuilder(max_tokens=400).build(
+        history=[], retrieved_context=documents, current_question="기준금리?"
+    ).text
+    assert "[컨텍스트가 토큰 예산에 맞춰 일부 생략되었습니다.]" in text
+    shown = [d for d in documents if f"{d.document_id[4:]}번 자료 본문" in text]
+    assert shown and len(shown) < len(documents)
+    for document in shown:
+        token = f"인용표기=[출처: {document.document_id}/{document.chunk_id}]; "
+        assert token in text
+        assert text.index(token) < text.index(f"{document.document_id[4:]}번 자료 본문")
+    # 마지막으로 보이는 문서는 본문 중간에서 잘렸다(끝 항목 '검색방식='이 없다).
+    last_block = text.split("인용표기=")[-1]
+    assert "검색방식=" not in last_block

@@ -276,6 +276,9 @@ class ContextBuilder:
         if not documents:
             return "(검색 결과 없음)"
         return "\n\n".join(
+            # 인용표기를 첫 항목으로 둔다. 모델이 ID를 조립하지 않고 그대로 옮겨 적게
+            # 하려는 것이고, 컨텍스트가 잘려도 본문보다 앞에 있어 함께 남는다.
+            f"인용표기=[출처: {doc.document_id}/{doc.chunk_id}]; "
             f"문서ID={doc.document_id}; 청크ID={doc.chunk_id}; "
             f"제목={doc.title or '(없음)'}; "
             f"source_id={doc.source_id or doc.document_id}; "

@@ -10,7 +10,10 @@ from types import SimpleNamespace
 import pytest
 
 from app.core.config import Settings
-from app.rag.generation.answer_generator import AnswerGenerator
+from app.rag.generation.answer_generator import (
+    TUTOR_PROMPT_VERSION,
+    AnswerGenerator,
+)
 from app.rag.grounding.citation_validator import CitationValidator
 from app.rag.memory.history_manager import HistoryManager
 from app.rag.pipeline import MultiTurnRAG
@@ -316,7 +319,7 @@ async def test_service_logs_one_safe_grounding_line(captured):
         "evidence_document_count": 1,
         "evidence_chunk_count": 1,
         "output_truncated": None,
-        "prompt_version": "tutor-v3.1-teaching-moves",
+        "prompt_version": TUTOR_PROMPT_VERSION,
         "model_id": "test-model",
     }
     text = "\n".join(captured.messages)

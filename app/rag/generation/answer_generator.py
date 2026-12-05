@@ -9,7 +9,7 @@ from app.core.exceptions import GenerationError, GenerationTimeoutError
 from app.rag.memory.context_builder import ContextBundle
 
 logger = logging.getLogger(__name__)
-TUTOR_PROMPT_VERSION = "tutor-v3.1-teaching-moves"
+TUTOR_PROMPT_VERSION = "tutor-v3.2-citation-token"
 # provider가 출력 상한에 닿아 멈췄을 때 돌려주는 종료 사유 값.
 _LENGTH_FINISH_REASONS = frozenset({"length", "max_tokens"})
 
@@ -44,8 +44,11 @@ TUTOR_PROMPT_RULES = (
     '발행처와 제목이 주어져 있으면 "(발행처) 자료의 \'(제목)\' 항목에는"처럼 쓰고, '
     '\'(없음)\'이면 "학습자료에는"이라고만 쓴다. 이름을 지어내지 않는다. 학습자는 '
     '답이 어디서 왔는지 볼 수 있어야 믿을 수 있다.\n'
-    '- 답변 마지막 줄에 실제로 사용한 자료를 [출처: 문서ID/청크ID] 형식으로 적는다.'
-    ' 학습자료에 적힌 ID만 쓴다.\n'
+    "- 답변 마지막 줄에 실제로 사용한 자료의 출처를 적는다. 학습자료마다 '인용표기"
+    "=' 뒤에 [출처: 문서ID/청크ID] 모양의 표기가 적혀 있다. 그 표기를 한 글자도 바"
+    "꾸지 않고 그대로 옮겨 적는다. 자료를 여러 개 썼으면 표기를 하나씩 따로 적고 사"
+    "이를 한 칸 띄운다. ID를 직접 조합하거나 줄여 쓰지 않고, 자료의 이름이나 주소로 "
+    "바꿔 쓰지 않는다. 사용하지 않은 자료의 표기는 적지 않는다.\n"
     '- 학습자료 블록의 URL, 버전, 검수, 검색방식 같은 관리용 항목은 답변에 옮기지 '
     '않는다.\n'
     '- 답변은 전달 전에 자동 검증된다. 출처 표기가 없거나, 학습자료에 없는 ID를 쓰'
