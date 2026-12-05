@@ -322,6 +322,14 @@ class MultiTurnRAG:
             ),
             "evidence_chunk_count": len(documents),
         }
+        # 범위(VERIFIED의 sourceDocumentIds)가 있으면, 최종 인용 문서가 모두 그 안인지.
+        final_citations = validation.citations if validation.valid else []
+        allowed_set = set(allowed_document_ids)
+        grounding["citations_within_allowed"] = (
+            all(item.document_id in allowed_set for item in final_citations)
+            if verified_scope
+            else None
+        )
         if not validation.valid or not validation.grounded:
             # Remove unsupported reference markers. Identity validation cannot
             # prove facts, and an ungrounded answer must not reach the client.

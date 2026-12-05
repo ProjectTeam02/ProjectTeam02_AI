@@ -135,6 +135,39 @@ def test_existing_fields_match_previous_validator(answer, sources):
     assert result.unsupported_references == unsupported
 
 
+@pytest.mark.asyncio
+async def test_issue_76_three_failures_share_one_response_but_not_one_reason():
+    """이슈 #76 재현: 출처 생략, 없는 문서 ID, 청크 ID만 다른 답이 같은 응답을 낸다.
+
+    응답(문구, INSUFFICIENT, sources 0)은 셋이 같고, 로그 사유만 서로 다르다.
+    """
+    answers = {
+        "CITATION_MISSING": BODY,
+        "CITATION_UNKNOWN_ID/document": (
+            f"{BODY}\n[출처: DOC-Z/DOC-Z:abc123def456:0]"
+        ),
+        "CITATION_UNKNOWN_ID/chunk": f"{BODY}\n[출처: DOC-A/DOC-A:abc123def457:0]",
+    }
+    responses = set()
+    details = {}
+    for label, answer in answers.items():
+        result = await _pipeline([DOC_A], answer).run_external(
+            user_id="u", conversation_id="c", message="기회비용", history=[]
+        )
+        responses.add((result.answer, result.grounded, len(result.citations)))
+        details[label] = (
+            result.grounding["hold_reason"],
+            result.grounding["citation_unknown_document_count"],
+            result.grounding["citation_unknown_chunk_count"],
+        )
+    assert responses == {(HOLD_TEXT, False, 0)}
+    assert details == {
+        "CITATION_MISSING": ("CITATION_MISSING", 0, 0),
+        "CITATION_UNKNOWN_ID/document": ("CITATION_UNKNOWN_ID", 1, 0),
+        "CITATION_UNKNOWN_ID/chunk": ("CITATION_UNKNOWN_ID", 0, 1),
+    }
+
+
 class _FixedGenerator:
     llm = object()
     model_id = "test-model"
@@ -315,6 +348,7 @@ async def test_service_logs_one_safe_grounding_line(captured):
         "allowed_document_count": 0,
         "evidence_document_count": 1,
         "evidence_chunk_count": 1,
+        "citations_within_allowed": None,
         "output_truncated": None,
         "prompt_version": "tutor-v3.1-teaching-moves",
         "model_id": "test-model",
@@ -409,3 +443,35 @@ def test_latency_summary_ignores_grounding_lines():
     baseline = summarize(parse_latency_lines([latency]))
     mixed = summarize(parse_latency_lines([grounding, latency, raw_grounding]))
     assert mixed == baseline
+
+
+@pytest.mark.asyncio
+async def test_citations_within_allowed_for_verified_scope():
+    from app.schemas.tutor import VerifiedTutorContext
+
+    doc_b = _doc("DOC-B", "DOC-B:0123456789ab:0")
+    answer = f"{BODY}\n[출처: DOC-A/DOC-A:abc123def456:0]"
+    verified = VerifiedTutorContext(
+        verificationStatus="VERIFIED", sourceDocumentIds=["DOC-A"]
+    )
+    result = await _pipeline([DOC_A, doc_b], answer).run_external(
+        user_id="u", conversation_id="c", message="기회비용", history=[],
+        verified_context=verified,
+    )
+    assert result.grounded is True
+    assert result.grounding["verified_context"] == "verified"
+    assert result.grounding["citations_within_allowed"] is True
+    # 범위 밖 문서(DOC-B)는 검색 뒤에 빠지므로, 그 ID를 적은 답은 없는 ID로 보류된다.
+    outside = f"{BODY}\n[출처: DOC-B/DOC-B:0123456789ab:0]"
+    held = await _pipeline([DOC_A, doc_b], outside).run_external(
+        user_id="u", conversation_id="c", message="기회비용", history=[],
+        verified_context=verified,
+    )
+    assert held.citations == []
+    assert held.grounding["hold_reason"] == "CITATION_UNKNOWN_ID"
+    assert held.grounding["citations_within_allowed"] is True
+    # 범위가 없는 자유 질문은 null.
+    free = await _pipeline([DOC_A], answer).run_external(
+        user_id="u", conversation_id="c", message="기회비용", history=[]
+    )
+    assert free.grounding["citations_within_allowed"] is None

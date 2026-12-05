@@ -141,6 +141,7 @@ tutor_grounding {"event":"tutor_grounding","request_id":"…","grounding_status"
 | `verified_context` | `verified` / `not_verified` / `absent` |
 | `allowed_document_count` | VERIFIED일 때 허용된 문서 ID 수(그 밖에는 0) |
 | `evidence_document_count`, `evidence_chunk_count` | 최종 근거의 문서 수, 청크 수 |
+| `citations_within_allowed` | VERIFIED 범위가 있을 때 최종 인용 문서가 모두 `sourceDocumentIds` 안이면 `true`(인용 0개도 `true`), 하나라도 밖이면 `false`, 범위가 없으면 `null` |
 | `output_truncated` | provider 종료 사유가 길이 제한이었거나 `llm_max_output_tokens * 5` 글자 자르기가 실제로 잘랐으면 `true`, 아니면 `false`, provider가 종료 사유를 주지 않았거나 생성 단계를 건너뛰었으면 `null` |
 | `prompt_version`, `model_id` | 답변 프롬프트 버전, 실제 응답한 모델 ID |
 
