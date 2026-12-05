@@ -257,3 +257,35 @@ v2는 전달된 답변이 4건뿐이라 v2 형식 비율의 표본이 작다. �
 - `anthropic/claude-haiku-4.5`는 문장 수와 글자 수(p50 295자)가 다른 후보와 비슷한데 출력 토큰이 많다. 같은 한국어
   글자를 더 많은 토큰으로 세는 것으로 보이며, 시간보다 비용에 영향이 있다.
 - 이 점검에서는 프롬프트 문구와 출력 상한을 바꾸지 않았다. 바꾸려면 전후 비교를 붙인 별도 PR로 한다.
+
+## 인용 프롬프트 비교 (v3.1 vs v3.2, 2026-12-05, 비Gold)
+
+이슈 #76(답을 만들고도 인용 검증에서 보류) 대응으로 바꾼 답변 프롬프트를 운영 기준선과 후보 하나에서 비교했다.
+
+- 조건: 합성 벤치마크 `synthetic_tutor_benchmark_v1_1` 50건, `--stage live_smoke --max-cases 50`,
+  `--include-production-baseline`(운영 기준선 `openai/gpt-4o-mini`) `--model google/gemini-3.1-flash-lite`,
+  `--max-calls 60 --max-cost-usd 0.30 --max-retries 1`(버전마다).
+- 코드: v3.1은 PR #77(보류 사유 기록)과 #80(비교 결과에 보류 사유 기록)을 합친 코드, 프롬프트 `tutor-v3.1-teaching-moves`.
+  v3.2는 #82(번호 인용표기 `[출처: N]`과 서버 ID 매핑)와 #81(없는 번호·ID 인용만 버림)에 #80을 합친 코드,
+  프롬프트 `tutor-v3.2-citation-label`. 실행 시점에 네 PR 모두 main에 병합되지 않았다.
+- 버전마다 출력 파일을 따로 썼다. 결과 파일에는 답변 원문이 있어 레포에 올리지 않았다.
+- Gold 상태: 미승인. 품질 점수는 NOT_EVALUATED. 아래는 보류·형식·비용 지표뿐이다.
+- 50건 중 27건은 두 버전 모두 근거가 검색되지 않아(`no_evidence`) 생성 전에 보류됐다. 아래 표는 생성된 23건 기준이다.
+- 비용은 카탈로그 단가로 계산한 추정치다: v3.1 $0.0292, v3.2 $0.0288(두 모델 합). 오류 0건, 출력 상한에 닿은 답 0건.
+
+| 모델 | 버전 | GROUNDED | 보류 사유 (`hold_reason`) | 형식 7개 모두 충족 | 출력 토큰 p50 |
+|---|---|---:|---|---:|---:|
+| `openai/gpt-4o-mini` (운영 기준선) | v3.1 | 19/23 | `CITATION_MISSING` 3, `OVERLAP_INSUFFICIENT` 1 | 0.58 | 211 |
+| `openai/gpt-4o-mini` (운영 기준선) | v3.2 | 18/23 | `OVERLAP_INSUFFICIENT` 4, `CITATION_MISSING` 1 | 0.56 | 190 |
+| `google/gemini-3.1-flash-lite` | v3.1 | 22/23 | `OVERLAP_INSUFFICIENT` 1 | 1.00 | 200 |
+| `google/gemini-3.1-flash-lite` | v3.2 | 23/23 | 없음 | 0.91 | 171 |
+
+- 두 버전 모두 `CITATION_UNKNOWN_ID`(검색 결과에 없는 ID)가 0건이다. 이 벤치마크의 청크 ID는 `chunk-0000`처럼 짧아서,
+  운영의 긴 ID(`문서ID:해시12자:순번`)를 옮겨 적다 틀리는 경우를 재현하지 못한다. 번호 인용표기의 주된 효과는 이 실행으로
+  판단할 수 없고, 운영 배포 뒤 `tutor_grounding` 로그로 확인한다.
+- 운영 기준선의 출처 누락은 3건에서 1건으로 줄었고, 겹침 부족은 1건에서 4건으로 늘었다. 늘어난 겹침 부족 4건 중 3건은
+  `multiturn_personalized`, 1건은 `misconception_diagnosis` 사례이며, 네 건 모두 출처 표기 1개가 읽혀 근거와 일치했다.
+  보류된 답은 결과 행에 보류 문구로 남아 모델 원문을 볼 수 없으므로, 프롬프트 때문인지 표본 변동인지 가르지 못했다.
+- GROUNDED 합계는 두 버전 모두 41/46이다. 모델·버전당 23건이라 방향만 본다.
+- `--stage live_smoke`는 `--max-cases`를 주지 않으면 1건만 실행한다. 이 비교의 첫 v3.1 실행이 그렇게 1건에서 끝나서
+  `--max-cases 50`으로 다시 실행했다(완료된 1건은 이어받기로 건너뜀).
