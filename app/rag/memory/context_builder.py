@@ -1,8 +1,13 @@
 # 파일 역할: LlamaIndex 기반 RAG 검색·생성·메모리·인덱싱 기능을 제공합니다.
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
+from app.rag.grounding.citation_markers import (
+    LABEL_FORMAT,
+    citation_labels,
+    strip_citation_markers,
+)
 from app.rag.memory.concept_graph import ConceptGraphContextBuilder
 from app.rag.memory.history_manager import ConversationHistory, HistoryMessage
 from app.rag.retrieval.types import RetrievedDocument
@@ -22,6 +27,8 @@ class ContextBundle:
     stage_id: str | None = None
     concept_id: str | None = None
     personalized_context: PersonalizedTutorContext | None = None
+    # 근거 블록에 실제로 실린 '[출처: N]' 번호 → (문서 ID, 청크 ID). 이 요청에서만 쓴다.
+    citation_labels: dict[int, tuple[str, str]] = field(default_factory=dict)
 
 
 class ContextBuilder:
@@ -92,6 +99,12 @@ class ContextBuilder:
         )
 
         text = self._fit_sections(sections, budget_chars)
+        # 예산에 맞춰 잘려 모델에게 보이지 않은 근거의 번호는 대응에서 뺀다.
+        labels = {
+            number: key
+            for number, key in citation_labels(retrieved_context).items()
+            if self._label_item(number) in text
+        }
         return ContextBundle(
             current_question=current_question,
             rewritten_query=rewritten_query or current_question,
@@ -103,7 +116,12 @@ class ContextBuilder:
             stage_id=stage_id,
             concept_id=concept_id,
             personalized_context=personalized_context,
+            citation_labels=labels,
         )
+
+    @staticmethod
+    def _label_item(number: int) -> str:
+        return f"인용표기={LABEL_FORMAT.format(number=number)}; "
 
     @staticmethod
     def _message(message: HistoryMessage | dict) -> HistoryMessage:
@@ -268,7 +286,17 @@ class ContextBuilder:
         # 함수 역할: 입력을 처리하고 필요한 결과를 반환합니다.
         if not messages:
             return "(없음)"
-        return "\n".join(f"{message.role}: {message.content}" for message in messages)
+        # 튜터의 이전 답에 붙은 출처 표기는 뗀다. 이전 턴의 번호·ID는 이번 요청의 근거와
+        # 맞지 않을 수 있다. HistoryManager·QueryRewriter가 쓰는 원본은 그대로다.
+        return "\n".join(
+            f"{message.role}: "
+            + (
+                strip_citation_markers(message.content).rstrip()
+                if message.role == "assistant"
+                else message.content
+            )
+            for message in messages
+        )
 
     @staticmethod
     def _docs_text(documents: list[RetrievedDocument]) -> str:
@@ -276,7 +304,11 @@ class ContextBuilder:
         if not documents:
             return "(검색 결과 없음)"
         return "\n\n".join(
-            f"문서ID={doc.document_id}; 청크ID={doc.chunk_id}; "
+            # 인용표기를 첫 항목으로 둔다. 모델은 이 표기를 그대로 옮기고, 서버가
+            # 번호를 이 요청의 실제 문서·청크 ID로 바꾼다. 본문보다 앞에 있어
+            # 컨텍스트가 잘려도 본문이 남은 문서는 인용표기가 함께 남는다.
+            ContextBuilder._label_item(number)
+            + f"문서ID={doc.document_id}; 청크ID={doc.chunk_id}; "
             f"제목={doc.title or '(없음)'}; "
             f"source_id={doc.source_id or doc.document_id}; "
             f"URL={doc.source_url or doc.source}; "
@@ -286,5 +318,5 @@ class ContextBuilder:
             f"판={doc.edition or '(없음)'}; "
             f"인쇄쪽={doc.printed_page or '(없음)'}; "
             f"검색방식={doc.retrieval_method}"
-            for doc in documents
+            for number, doc in enumerate(documents, start=1)
         )
