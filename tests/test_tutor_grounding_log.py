@@ -93,9 +93,10 @@ REASON_CASES = [
      "CITATION_UNKNOWN_ID", 1, 1, 0, 1, 0),
     ("청크만 다름", f"{BODY}\n[출처: DOC-A/DOC-A:abc123def457:0]", [DOC_A],
      "CITATION_UNKNOWN_ID", 1, 1, 0, 0, 1),
+    # S3: 맞는 인용이 함께 있으면 없는 ID 인용만 버리고 남은 인용으로 판정한다.
     ("맞는 것과 지어낸 것", f"{BODY}\n[출처: DOC-A/DOC-A:abc123def456:0] "
      "[출처: DOC-A/DOC-A:abc123def456]", [DOC_A],
-     "CITATION_UNKNOWN_ID", 2, 2, 1, 0, 1),
+     "NONE", 2, 2, 1, 0, 1),
     ("승인 아님", f"{BODY}\n[출처: DOC-P/DOC-P:aaaaaaaaaaaa:0]",
      [DOC_PENDING], "CITATION_NOT_APPROVED", 1, 1, 1, 0, 0),
     ("겹침 부족", "전혀 다른 이야기를 하겠습니다 날씨가 맑고 바람이 붑니다\n"
@@ -121,13 +122,19 @@ def test_reason_and_counts_per_case(
         "citation_matched_count": matched,
         "citation_unknown_document_count": unknown_doc,
         "citation_unknown_chunk_count": unknown_chunk,
+        # 일치한 인용이 함께 있을 때만 없는 ID 인용을 버린다(S3).
+        "citation_dropped_count": (unknown_doc + unknown_chunk) if matched else 0,
     }
+
+
+# S3는 일치한 인용과 없는 ID가 섞인 답의 판정을 의도적으로 바꾸므로 그 경우는 뺀다.
+_UNCHANGED_CASES = [case for case in REASON_CASES if case[0] != "맞는 것과 지어낸 것"]
 
 
 @pytest.mark.parametrize(
     "answer,sources",
-    [case[1:3] for case in REASON_CASES],
-    ids=[case[0] for case in REASON_CASES],
+    [case[1:3] for case in _UNCHANGED_CASES],
+    ids=[case[0] for case in _UNCHANGED_CASES],
 )
 def test_existing_fields_match_previous_validator(answer, sources):
     result = CitationValidator(min_overlap=0.12).validate_and_build(answer, sources)
@@ -347,6 +354,7 @@ async def test_service_logs_one_safe_grounding_line(captured):
         "citation_matched_count": 0,
         "citation_unknown_document_count": 0,
         "citation_unknown_chunk_count": 1,
+        "citation_dropped_count": 0,
         "verified_context": "absent",
         "allowed_document_count": 0,
         "evidence_document_count": 1,

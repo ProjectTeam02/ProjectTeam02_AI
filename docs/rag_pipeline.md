@@ -121,7 +121,8 @@ LLM 답변의 출처 표기(`출처:` 또는 `source:`)를 `app/rag/grounding/ci
 
 - 번호 표기 `[출처: N]`: N이 이 요청의 근거 블록에 실제로 실린 번호(`ContextBundle.citation_labels`)일 때만 그 근거로 읽음. 대응은 승인 필터를 통과한 이 요청의 검색 결과로만 만듦
 - 긴 표기 `[출처: 문서ID/청크ID]`: 검색된 근거의 (문서 ID, 청크 ID)와 글자 그대로 같을 때만 읽음. 대소문자 무시·앞부분 일치·비슷한 ID 찾기는 하지 않음
-- 읽은 인용 가운데 검색 결과에 없는 번호나 ID가 하나라도 있으면 답 전체를 보류(`sources=[]`)
+- 일치한 인용 없이 없는 번호나 ID만 있으면 답 전체를 보류(`sources=[]`)
+- 일치한 인용이 1개 이상이면 없는 번호·ID의 인용만 버리고(본문에서 그 표기를 지움) 남은 인용으로 판정. 겹침도 남은 인용의 근거만으로 계산하고 `sources`에는 남은 인용만 실림. 남은 인용 가운데 승인 상태가 아닌 것이 있으면 보류
 - 승인 상태가 아닌 청크의 인용은 유효하지 않음
 - citation이 실제 답변과 근거 문서의 token overlap 기준을 넘는지 확인. 겹침은 출처 표기를 뗀 본문과 인용한 승인 근거 사이에서 계산
 - 통과한 답변은 읽힌 표기를 표준 형태 `[출처: 문서ID/청크ID]`로 바꿔 내보냄. 인용 하나에 표기 하나, 사이는 한 칸, 같은 근거는 처음 한 번만. 표기를 감싼 `**`와 `인용표기=`도 표기의 일부로 바뀌고, 괄호 표기 바로 뒤의 마침표와 그 밖의 본문은 그대로. 읽힌 인용이 없는 표기(예: 자료 이름만 적은 괄호)는 바꾸지 않음. 모델이 고르지 않은 근거를 더하지 않음
@@ -141,7 +142,7 @@ LLM 답변의 출처 표기(`출처:` 또는 `source:`)를 `app/rag/grounding/ci
 |---|---|
 | 출처 표기 없음 | `CITATION_MISSING` |
 | `[출처: D]`, `[출처: C]`, `[출처: 문서ID=D; 청크ID=C]`, 자료 이름만, URL만 | `CITATION_UNREADABLE` |
-| 근거 블록에 없는 번호(예산 때문에 잘린 근거의 번호 포함), 글자가 하나라도 다른 ID, 지어낸 ID | `CITATION_UNKNOWN_ID` |
+| 근거 블록에 없는 번호(예산 때문에 잘린 근거의 번호 포함), 글자가 하나라도 다른 ID, 지어낸 ID만 있음 | `CITATION_UNKNOWN_ID` (맞는 인용과 섞여 있으면 그것만 버림) |
 | 승인 상태가 아닌 청크 | `CITATION_NOT_APPROVED` |
 
 숫자만 있는 토큰(뒤의 `번` 포함)은 번호로, 영문·숫자가 있고 `/` 또는 `:`가 들어간 토큰은 ID처럼 보는 것으로 하고, 일치하지 않으면 없는 ID로 셉니다(근거 블록에 없는 번호는 `citation_unknown_document_count`로 셈). 그래서 `[출처: 한국은행 2026]`처럼 숫자만인 단어가 섞인 이름은 `CITATION_UNKNOWN_ID`가 됩니다(어느 쪽이든 보류). 문서 ID에 `/`나 공백이 있어도(`document_loader`는 상대 경로를 문서 ID로 씀) 글자 그대로 같으면 읽습니다.
@@ -163,6 +164,7 @@ tutor_grounding {"event":"tutor_grounding","request_id":"…","grounding_status"
 | `citation_matched_count` | 검색 결과의 (문서 ID, 청크 ID)와 일치한 인용 수 |
 | `citation_unknown_document_count` | 문서 ID부터 검색 결과에 없는 인용 수 |
 | `citation_unknown_chunk_count` | 문서 ID는 검색 결과에 있는데 청크 ID가 다른 인용 수 |
+| `citation_dropped_count` | 일치한 인용이 함께 있어 버린 없는 번호·ID 인용 수 |
 | `verified_context` | `verified` / `not_verified` / `absent` |
 | `allowed_document_count` | VERIFIED일 때 허용된 문서 ID 수(그 밖에는 0) |
 | `evidence_document_count`, `evidence_chunk_count` | 최종 근거의 문서 수, 청크 수 |
@@ -178,7 +180,7 @@ tutor_grounding {"event":"tutor_grounding","request_id":"…","grounding_status"
 | `NO_EVIDENCE` | 검색했지만 승인 근거가 0건 |
 | `CITATION_MISSING` | 답변에 출처 표기가 없음 |
 | `CITATION_UNREADABLE` | 표기는 있는데 문서ID/청크ID로 읽힌 것이 없음 |
-| `CITATION_UNKNOWN_ID` | 읽은 ID 가운데 검색 결과에 없는 것이 있음 |
+| `CITATION_UNKNOWN_ID` | 읽은 번호·ID가 모두 검색 결과에 없음(일치한 인용이 함께 있으면 없는 것만 버리고 계속 판정) |
 | `CITATION_NOT_APPROVED` | 인용한 청크의 `review_status`가 승인 값이 아님 |
 | `OVERLAP_INSUFFICIENT` | ID는 맞지만 답변과 인용 근거의 겹침이 `grounding_min_overlap`에 못 미침 |
 | `NONE` | 통과(GROUNDED) |

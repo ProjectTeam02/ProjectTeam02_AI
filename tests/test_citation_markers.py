@@ -95,8 +95,10 @@ FORMS = [
      "CITATION_UNKNOWN_ID", 1, 1, 1, 0, None),
     ("청크 ID 앞부분만", f"[출처: {D}:abc123def456]", [], "CITATION_UNKNOWN_ID", 1,
      1, 0, 1, None),
-    ("맞는 번호와 없는 번호", "[출처: 1, 7]", ONE, "CITATION_UNKNOWN_ID", 1, 2, 1, 0,
-     None),
+    # S3: 일치한 인용이 함께 있으면 없는 번호만 버리고 통과한다.
+    ("맞는 번호와 없는 번호", "[출처: 1, 7]", ONE, "NONE", 1, 2, 1, 0, S1),
+    ("맞는 번호와 지어낸 ID", f"[출처: 1] [출처: {D}/{D}:ffffffffffff:0]", ONE,
+     "NONE", 2, 2, 0, 1, S1),
 ]
 
 
