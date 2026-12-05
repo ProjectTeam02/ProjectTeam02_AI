@@ -123,17 +123,26 @@ def strip_citation_markers(
     return _replace(answer, [(m.start, m.end, "") for m in selected])
 
 
-def normalize_citations(answer: str, parsed: CitationParse) -> str:
+def normalize_citations(
+    answer: str, parsed: CitationParse, *, drop_unknown: bool = False
+) -> str:
     """Rewrite read markers into ``[출처: 문서ID/청크ID]``, one per cited source.
 
     A source cited more than once is written only at its first marker. A marker
     whose sources were all written earlier is removed with one preceding space.
-    A marker with no readable citation is left as it is. No other text changes.
+    A marker with no readable citation is left as it is. With ``drop_unknown``,
+    numbers/IDs that matched no evidence are left out, and a marker holding only
+    such items is removed. No other text changes.
     """
     seen: set[Key] = set()
     replacements = []
     for marker in parsed.markers:
         if not marker.references:
+            if drop_unknown and marker.unknown:
+                start = marker.start
+                if start > 0 and answer[start - 1] in " \t":
+                    start -= 1
+                replacements.append((start, marker.end, ""))
             continue
         fresh = [key for key in dict.fromkeys(marker.references) if key not in seen]
         seen.update(fresh)

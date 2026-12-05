@@ -39,6 +39,7 @@ class CitationValidationResult:
     matched_count: int = 0  # 검색 결과와 일치한 인용 수
     unknown_document_count: int = 0  # 문서 ID부터 검색 결과에 없는 인용 수
     unknown_chunk_count: int = 0  # 문서 ID는 있는데 청크 ID가 다른 인용 수
+    dropped_count: int = 0  # 일치한 인용이 함께 있어 버린 없는 번호·ID 인용 수
     # 통과한 답변의 출처 표기를 [출처: 문서ID/청크ID]로 다시 쓴 답변. 보류면 None.
     normalized_answer: str | None = None
 
@@ -51,6 +52,7 @@ class CitationValidationResult:
             "citation_matched_count": self.matched_count,
             "citation_unknown_document_count": self.unknown_document_count,
             "citation_unknown_chunk_count": self.unknown_chunk_count,
+            "citation_dropped_count": self.dropped_count,
         }
 
 
@@ -111,10 +113,19 @@ class CitationValidator:
             "unknown_chunk_count": unknown_known_document.count(True),
         }
         unsupported = parsed.unknown
-        if unsupported:
+        if unsupported and not references:
+            # 검색 결과와 일치한 인용이 하나도 없으면 답 전체를 보류한다.
             return CitationValidationResult(
                 False, False, [], unsupported, HOLD_CITATION_UNKNOWN_ID, **counts
             )
+        # 일치한 인용이 있으면 없는 번호·ID의 인용만 버리고(본문에서 표기를 지움) 남은
+        # 인용으로 판정한다. 겹침도 남은 인용의 근거만으로 계산한다.
+        checked_answer = (
+            normalize_citations(answer, parsed, drop_unknown=True)
+            if unsupported
+            else answer
+        )
+        counts["dropped_count"] = len(unsupported)
 
         referenced = []
         seen_keys: set[tuple[str, str]] = set()
@@ -141,7 +152,7 @@ class CitationValidator:
             return CitationValidationResult(
                 False, False, approved, [], HOLD_CITATION_NOT_APPROVED, **counts
             )
-        grounded = self._has_claim_overlap(answer, approved)
+        grounded = self._has_claim_overlap(checked_answer, approved)
         reason = HOLD_NONE if grounded else HOLD_OVERLAP_INSUFFICIENT
         return CitationValidationResult(
             True,
@@ -150,7 +161,11 @@ class CitationValidator:
             [],
             reason,
             **counts,
-            normalized_answer=normalize_citations(answer, parsed) if grounded else None,
+            normalized_answer=(
+                normalize_citations(answer, parsed, drop_unknown=True)
+                if grounded
+                else None
+            ),
         )
 
     def _has_claim_overlap(self, answer: str, sources: list[RetrievedDocument]) -> bool:
