@@ -64,3 +64,38 @@ def test_latency_summary_reports_missing_stages_as_unmeasured():
     assert result["metrics"]["retrieval_ms"]["failure_rate"] == 0.0
     assert result["metrics"]["end_to_end_ms"]["failure_rate"] is None
     assert result["metrics"]["llm_generation_ms"]["p95_ms"] is None
+
+
+def _lines(values):
+    return [
+        json.dumps(
+            {
+                "event": "tutor_latency",
+                "request_id": f"r{index}",
+                "status": "completed",
+                "end_to_end_ms": value,
+            }
+        )
+        for index, value in enumerate(values)
+    ]
+
+
+def test_latency_summary_reports_distribution_with_nearest_rank():
+    result = summarize(parse_latency_lines(_lines(range(1, 21))), label="test-log")
+    metric = result["metrics"]["end_to_end_ms"]
+    assert metric["sample_count"] == 20
+    assert metric["p50_ms"] == 10.5
+    assert metric["p95_ms"] == 19
+    assert metric["min_ms"] == 1
+    assert metric["max_ms"] == 20
+    assert metric["insufficient_samples"] is None
+    assert result["source_label"] == "test-log"
+    assert result["percentile_method"].startswith("nearest-rank")
+
+
+def test_latency_summary_marks_insufficient_samples_only_when_asked():
+    result = summarize(parse_latency_lines(_lines([100, 200, 300])), min_samples=5)
+    assert result["metrics"]["end_to_end_ms"]["insufficient_samples"] is True
+    assert result["metrics"]["retrieval_ms"]["insufficient_samples"] is True
+    enough = summarize(parse_latency_lines(_lines([100, 200, 300])), min_samples=3)
+    assert enough["metrics"]["end_to_end_ms"]["insufficient_samples"] is False
