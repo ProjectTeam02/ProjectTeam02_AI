@@ -44,6 +44,8 @@ class Settings(BaseSettings):
     embedding_dimension: int = 1536
     # 질의 임베딩 프로세스 내 캐시의 항목 수 상한. 0이면 끈다.
     query_embedding_cache_max_entries: int = Field(default=256, ge=0)
+    # 용어 검색(BOK 용어·관련 용어)의 용어 임베딩 캐시 항목 수 상한. 0이면 끈다.
+    term_embedding_cache_max_entries: int = Field(default=1024, ge=0)
     retrieval_top_k: int = 5
     retrieval_min_score: float = Field(default=0.3, ge=-1.0, le=1.0)
     context_max_tokens: int = 3000

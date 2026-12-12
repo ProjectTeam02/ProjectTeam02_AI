@@ -1,4 +1,4 @@
-"""질의 임베딩의 프로세스 내 캐시.
+"""질의·용어 임베딩의 프로세스 내 캐시.
 
 키는 ``(provider, model, dimension, 텍스트)``다. 텍스트는 사용자 질문이므로 로그,
 예외 메시지, 지표 어디에도 남기지 않는다. 남기는 것은 적중·미적중 건수뿐이다.
@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import asyncio
+from array import array
 from collections import OrderedDict
 from typing import Any, Awaitable, Callable
 
@@ -27,7 +28,8 @@ CacheKey = tuple[str, str, int, str]
 class QueryEmbeddingCache:
     def __init__(self, max_entries: int):
         self.max_entries = max(0, int(max_entries))
-        self._values: OrderedDict[CacheKey, tuple[float, ...]] = OrderedDict()
+        # float64 배열로 저장한다(값은 그대로, 파이썬 float 리스트보다 메모리가 작다).
+        self._values: OrderedDict[CacheKey, array] = OrderedDict()
         self._inflight: dict[CacheKey, asyncio.Future] = {}
         self.hits = 0
         self.misses = 0
@@ -68,7 +70,7 @@ class QueryEmbeddingCache:
         # 차원이 틀린 값은 저장하지 않는다(호출자는 오류를 받는다).
         if len(value) != key[2]:
             return
-        self._values[key] = tuple(value)
+        self._values[key] = array("d", value)
         self._values.move_to_end(key)
         while len(self._values) > self.max_entries:
             self._values.popitem(last=False)
@@ -131,6 +133,16 @@ class CachedQueryEmbedding(BaseEmbedding):
 
     async def _aget_text_embeddings(self, texts: list[str]) -> list[list[float]]:
         return await self.inner.aget_text_embeddings(texts)
+
+
+async def cached_query_embedding(
+    cache: QueryEmbeddingCache, settings: Settings, embed_model, text: str
+) -> list[float]:
+    """``embed_model``의 질의 임베딩을 ``cache``를 거쳐 얻는다."""
+    return await cache.get(
+        (*cache_key_prefix(settings), text),
+        lambda: embed_model.aget_query_embedding(text),
+    )
 
 
 def with_query_cache(embed_model, settings: Settings, cache: QueryEmbeddingCache):

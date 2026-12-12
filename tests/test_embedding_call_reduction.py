@@ -11,7 +11,7 @@ import pytest
 from llama_index.core.schema import NodeWithScore, TextNode
 
 from app.core.config import Settings, get_settings
-from app.core.exceptions import ConfigurationError
+from app.core.exceptions import ConfigurationError, RetrievalError
 from app.rag.indexing.query_embedding_cache import (
     CachedQueryEmbedding,
     QueryEmbeddingCache,
@@ -194,34 +194,25 @@ def _node(chunk_id: str, term: str, **metadata) -> TextNode:
     return TextNode(text=chunk_id, id_=chunk_id, metadata=values)
 
 
-class _Store:
-    def __init__(self, nodes):
-        self.nodes = nodes
-        self.filters = None
-
-    async def aget_nodes(self, node_ids=None, filters=None):
-        self.filters = filters
-        return [
-            node for node in reversed(self.nodes) if _matches(node.metadata, filters)
-        ]
-
-
 class _Index:
-    """``vector_scores``는 예전 경로(용어 임베딩 유사도)가 매길 점수."""
+    """``vector_scores``는 용어 임베딩과의 유사도(pgvector 거리 순서) 자리."""
 
-    def __init__(self, nodes, vector_scores, with_store=True):
+    def __init__(self, nodes, vector_scores):
         self.nodes = nodes
         self.vector_scores = vector_scores
         self.embedded: list[str] = []
-        if with_store:
-            self.vector_store = _Store(nodes)
+        self.bundles: list[str] = []
 
     def as_retriever(self, similarity_top_k, filters):
         index = self
 
         class _Retriever:
             async def aretrieve(self, query):
-                index.embedded.append(query)
+                if getattr(query, "embedding", None) is None:
+                    index.embedded.append(query)
+                else:
+                    index.bundles.append(query.query_str)
+                await asyncio.sleep(0)
                 hits = [
                     NodeWithScore(node=node, score=index.vector_scores[node.node_id])
                     for node in index.nodes
@@ -234,24 +225,36 @@ class _Index:
 
 
 class _Manager:
-    def __init__(self, index):
+    """운영 IndexManager처럼 용어 임베딩을 용어 캐시로 얻는다."""
+
+    def __init__(self, index, with_term_cache=True, fail_term=None):
         self.index = index
+        self.term_calls: list[str] = []
+        self.fail_term = fail_term
+        self.cache = QueryEmbeddingCache(16)
+        if not with_term_cache:
+            self.aget_term_embedding = None
 
     def get_or_create(self, collection=None):
         return self.index
 
+    async def aget_term_embedding(self, term):
+        async def compute():
+            self.term_calls.append(term)
+            if term == self.fail_term:
+                raise RuntimeError("embedding down")
+            return [1.0] + [0.0] * (get_settings().embedding_dimension - 1)
+
+        return await self.cache.get((*cache_key_prefix(get_settings()), term), compute)
+
 
 NODES = [
-    # T1: 청크 3개. 예전 경로는 용어 임베딩과 가장 비슷한 2개(c2, c0)를 골랐다.
     _node("D1:h:0", "T1"),
     _node("D1:h:1", "T1"),
     _node("D1:h:2", "T1"),
-    # T2: 청크 2개(per_term_limit 이하). 예전 경로의 순서는 c1, c0였다.
     _node("D2:h:0", "T2"),
     _node("D2:h:1", "T2"),
-    # T3: 청크 1개
     _node("D3:h:0", "T3"),
-    # 필터에서 빠져야 하는 청크
     _node("D4:h:0", "T1", review_status="draft"),
     _node("D5:h:0", "T1", knowledge_scope="scoped"),
 ]
@@ -267,66 +270,89 @@ SCORES = {
 }
 
 
-async def _exact(terms, *, with_store=True, top_k=5, document_ids=None):
-    index = _Index(NODES, SCORES, with_store=with_store)
-    retriever = LlamaIndexRetriever(_Manager(index), settings=get_settings())
+async def _exact(terms, *, manager=None, top_k=5, document_ids=None):
+    manager = manager or _Manager(_Index(NODES, SCORES))
+    retriever = LlamaIndexRetriever(manager, settings=get_settings())
     documents = await retriever.retrieve_exact(terms, top_k, document_ids=document_ids)
-    return [item.chunk_id for item in documents], index
+    return [item.chunk_id for item in documents], manager
+
+
+CASES = [
+    (["T1"], 5),
+    (["T2"], 5),
+    (["T3"], 5),
+    (["T3", "T1", "T2"], 3),
+    (["T1", "T2", "T3"], 10),
+    (["T2", "T3"], 2),
+]
 
 
 @pytest.mark.asyncio
-async def test_metadata_lookup_does_not_embed_and_uses_one_query():
-    chunks, index = await _exact(["T3"])
-    assert chunks == ["D3:h:0"]
-    assert index.embedded == []
+@pytest.mark.parametrize("terms,top_k", CASES)
+async def test_term_lookup_matches_the_previous_path_including_order(terms, top_k):
+    """용어 캐시 경로와 예전 경로(용어마다 임베딩)가 순서까지 같다."""
+    new, manager = await _exact(terms, top_k=top_k)
+    old, old_manager = await _exact(
+        terms,
+        top_k=top_k,
+        manager=_Manager(_Index(NODES, SCORES), with_term_cache=False),
+    )
+    assert new == old
+    assert manager.index.embedded == []  # 인덱스 쪽에서 다시 임베딩하지 않음
+    assert old_manager.index.embedded == list(terms)
 
 
 @pytest.mark.asyncio
-async def test_single_chunk_terms_match_the_previous_path():
-    new, _ = await _exact(["T3"])
-    old, old_index = await _exact(["T3"], with_store=False)
-    assert new == old == ["D3:h:0"]
-    assert old_index.embedded == ["T3"]
+async def test_similarity_order_is_kept_for_multi_chunk_terms():
+    chunks, _ = await _exact(["T1"])
+    assert chunks == ["D1:h:2", "D1:h:0"]  # 거리 순 상위 2 (청크 순서가 아님)
+    chunks, _ = await _exact(["T2"])
+    assert chunks == ["D2:h:1", "D2:h:0"]
 
 
 @pytest.mark.asyncio
-async def test_two_chunk_term_keeps_the_same_set_in_chunk_order():
-    """청크가 per_term_limit(2) 이하이면 같은 청크를 고른다. 순서는 청크 순서다.
-
-    예전 경로는 용어 임베딩 유사도 순(c1, c0)이었다. 이 순서 차이는 병합 순위에
-    영향을 줄 수 있어 보고 대상이다.
-    """
-    new, _ = await _exact(["T2"])
-    old, _ = await _exact(["T2"], with_store=False)
-    assert set(new) == set(old)
-    assert new == ["D2:h:0", "D2:h:1"]
-    assert old == ["D2:h:1", "D2:h:0"]
-
-
-@pytest.mark.asyncio
-async def test_more_chunks_than_limit_choose_the_first_chunks():
-    """청크가 2개보다 많으면 고르는 청크가 달라질 수 있다(보고 대상)."""
-    new, _ = await _exact(["T1"])
-    old, _ = await _exact(["T1"], with_store=False)
-    assert new == ["D1:h:0", "D1:h:1"]
-    assert old == ["D1:h:2", "D1:h:0"]
+async def test_term_embeddings_are_cached_across_calls_and_shared_concurrently():
+    manager = _Manager(_Index(NODES, SCORES))
+    await asyncio.gather(
+        _exact(["T1", "T2"], manager=manager), _exact(["T1"], manager=manager)
+    )
+    await _exact(["T2", "T3"], manager=manager)
+    assert sorted(manager.term_calls) == ["T1", "T2", "T3"]
 
 
 @pytest.mark.asyncio
 async def test_filters_keep_approval_scope_and_document_ids():
-    chunks, index = await _exact(["T1", "T2"], top_k=10)
+    chunks, _ = await _exact(["T1", "T2"], top_k=10)
     assert "D4:h:0" not in chunks  # 승인 상태가 아님
     assert "D5:h:0" not in chunks  # global이 아님
-    keys = {item.key for item in index.vector_store.filters.filters}
-    assert {"review_status", "knowledge_scope", "term"} <= keys
-
     scoped, _ = await _exact(["T1", "T2"], top_k=10, document_ids=["D2"])
-    assert scoped == ["D2:h:0", "D2:h:1"]
+    assert scoped == ["D2:h:1", "D2:h:0"]
 
 
 @pytest.mark.asyncio
-async def test_term_order_and_top_k_limit_follow_the_previous_loop():
-    chunks, _ = await _exact(["T3", "T1", "T2"], top_k=3)
-    assert chunks == ["D3:h:0", "D1:h:0", "D1:h:1"]
-    old, _ = await _exact(["T3", "T1", "T2"], top_k=3, with_store=False)
-    assert len(old) == len(chunks) == 3
+async def test_term_embedding_failure_is_exact_retrieval_error():
+    manager = _Manager(_Index(NODES, SCORES), fail_term="T2")
+    with pytest.raises(RetrievalError, match="exact term retrieval failed"):
+        await _exact(["T1", "T2"], manager=manager)
+    # 실패는 저장하지 않으므로 다음 요청에서 다시 시도한다.
+    manager.fail_term = None
+    assert (await _exact(["T2"], manager=manager))[0] == ["D2:h:1", "D2:h:0"]
+
+
+@pytest.mark.asyncio
+async def test_index_manager_term_cache_is_separate_from_query_cache():
+    from app.rag.indexing.index_manager import IndexManager
+
+    settings = Settings(
+        _env_file=None,
+        embedding_provider="deterministic",
+        embedding_dimension=8,
+        query_embedding_cache_max_entries=1,
+        term_embedding_cache_max_entries=4,
+    )
+    manager = IndexManager(settings)
+    await manager.aget_term_embedding("T1")
+    await manager.embed_model().aget_query_embedding("question")
+    await manager.aget_term_embedding("T1")
+    assert (manager.term_cache.misses, manager.term_cache.hits) == (1, 1)
+    assert (manager.query_cache.misses, len(manager.query_cache)) == (1, 1)
