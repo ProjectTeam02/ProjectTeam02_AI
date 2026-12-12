@@ -42,6 +42,8 @@ class Settings(BaseSettings):
     internal_request_timeout_seconds: float = 45.0
     llm_max_output_tokens: int = 700
     embedding_dimension: int = 1536
+    # 질의 임베딩 프로세스 내 캐시의 항목 수 상한. 0이면 끈다.
+    query_embedding_cache_max_entries: int = Field(default=256, ge=0)
     retrieval_top_k: int = 5
     retrieval_min_score: float = Field(default=0.3, ge=-1.0, le=1.0)
     context_max_tokens: int = 3000

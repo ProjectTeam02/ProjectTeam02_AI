@@ -37,9 +37,7 @@ class LlamaIndexRetriever:
             index = manager.get_or_create(self.settings.vector_store_collection)
             from llama_index.core.vector_stores import MetadataFilters
 
-            filters = self._filters(
-                concept_id, stage_id, concept_codes, document_ids
-            )
+            filters = self._filters(concept_id, stage_id, concept_codes, document_ids)
             llama_retriever = index.as_retriever(
                 similarity_top_k=top_k, filters=MetadataFilters(filters=filters)
             )
@@ -60,9 +58,7 @@ class LlamaIndexRetriever:
                 global_nodes = await global_retriever.aretrieve(query)
                 seen = {self._node_key(item) for item in nodes}
                 nodes.extend(
-                    item
-                    for item in global_nodes
-                    if self._node_key(item) not in seen
+                    item for item in global_nodes if self._node_key(item) not in seen
                 )
                 nodes = sorted(
                     nodes,
@@ -89,7 +85,14 @@ class LlamaIndexRetriever:
         concept_codes: list[str] | None = None,
         document_ids: list[str] | None = None,
     ) -> list[RetrievedDocument]:
-        # 함수 역할: 입력을 처리하고 필요한 결과를 반환합니다.
+        """용어가 같은 승인 청크를 임베딩 없이 메타데이터로 찾는다.
+
+        필터는 벡터 검색과 같은 승인 상태·``document_ids``에 ``term``과
+        ``knowledge_scope=global``을 더한 것이다(용어 카탈로그는 Global Knowledge라
+        개념 범위로 좁히지 않는다). 용어마다 청크 순서(chunk index, 그다음 chunk ID)로
+        최대 ``per_term_limit``개를 쓴다. 벡터 저장소가 메타데이터 조회를 지원하지
+        않으면 예전처럼 용어를 임베딩해 찾는다.
+        """
         if not terms:
             return []
         try:
@@ -100,28 +103,71 @@ class LlamaIndexRetriever:
                 manager = IndexManager(self.settings)
                 self.index_manager = manager
             index = manager.get_or_create(self.settings.vector_store_collection)
-            from llama_index.core.vector_stores import MetadataFilter, MetadataFilters
+            from llama_index.core.vector_stores import (
+                FilterOperator,
+                MetadataFilter,
+                MetadataFilters,
+            )
+
+            per_term_limit = max(1, min(2, top_k))
+            base_filters = self._filters(None, None, None, document_ids)
+            base_filters.append(MetadataFilter(key="knowledge_scope", value="global"))
+            aget_nodes = getattr(
+                getattr(index, "vector_store", None), "aget_nodes", None
+            )
+            if aget_nodes is None:
+                return await self._retrieve_exact_by_vector(
+                    index, terms, top_k, per_term_limit, base_filters
+                )
+            unique_terms = list(dict.fromkeys(terms))
+            nodes = await aget_nodes(
+                filters=MetadataFilters(
+                    filters=[
+                        *base_filters,
+                        MetadataFilter(
+                            key="term", value=unique_terms, operator=FilterOperator.IN
+                        ),
+                    ]
+                )
+            )
+            by_term: dict[str, list] = {}
+            for node in nodes:
+                by_term.setdefault(str((node.metadata or {}).get("term")), []).append(
+                    node
+                )
+            from llama_index.core.schema import NodeWithScore
 
             results: list[RetrievedDocument] = []
-            per_term_limit = max(1, min(2, top_k))
             for term in terms:
-                # The exact catalog is Global Knowledge. Scoped concept codes
-                # select the learning corpus, not the canonical term lookup.
-                filters = self._filters(None, None, None, document_ids)
-                filters.append(MetadataFilter(key="term", value=term))
-                filters.append(MetadataFilter(key="knowledge_scope", value="global"))
-                retriever = index.as_retriever(
-                    similarity_top_k=per_term_limit,
-                    filters=MetadataFilters(filters=filters),
+                chosen = sorted(by_term.get(term, []), key=_chunk_order)
+                results.extend(
+                    self._document(NodeWithScore(node=node, score=None), "exact")
+                    for node in chosen[:per_term_limit]
                 )
-                nodes = await retriever.aretrieve(term)
-                results.extend(self._document(item, "exact") for item in nodes)
                 if len(results) >= top_k:
                     break
             return results[:top_k]
         except Exception as exc:
             logger.exception("LlamaIndex exact term retrieval failed")
             raise RetrievalError("exact term retrieval failed") from exc
+
+    async def _retrieve_exact_by_vector(
+        self, index, terms, top_k, per_term_limit, base_filters
+    ) -> list[RetrievedDocument]:
+        from llama_index.core.vector_stores import MetadataFilter, MetadataFilters
+
+        results: list[RetrievedDocument] = []
+        for term in terms:
+            filters = [*base_filters, MetadataFilter(key="term", value=term)]
+            retriever = index.as_retriever(
+                similarity_top_k=per_term_limit,
+                filters=MetadataFilters(filters=filters),
+            )
+            nodes = await retriever.aretrieve(term)
+            results.extend(self._document(item, "exact") for item in nodes)
+            if len(results) >= top_k:
+                break
+        return results[:top_k]
 
     def _filters(
         self,
@@ -209,9 +255,15 @@ class LlamaIndexRetriever:
         metadata = item.node.metadata or {}
         return (
             str(
-                metadata.get(
-                    "document_id", item.node.ref_doc_id or "unknown-document"
-                )
+                metadata.get("document_id", item.node.ref_doc_id or "unknown-document")
             ),
             str(metadata.get("chunk_id", item.node.node_id)),
         )
+
+
+def _chunk_order(node) -> tuple[int, str]:
+    """청크 ID ``document_id:content_hash:index``의 index 순, 그다음 청크 ID 순."""
+    metadata = node.metadata or {}
+    chunk_id = str(metadata.get("chunk_id", node.node_id))
+    tail = chunk_id.rsplit(":", 1)[-1]
+    return (int(tail) if tail.isdigit() else 1 << 30, chunk_id)

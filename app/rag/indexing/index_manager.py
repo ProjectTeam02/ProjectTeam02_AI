@@ -3,6 +3,10 @@ from __future__ import annotations
 
 from app.core.config import Settings, get_settings
 from app.rag.indexing.embedding_model import EmbeddingModelFactory
+from app.rag.indexing.query_embedding_cache import (
+    QueryEmbeddingCache,
+    with_query_cache,
+)
 from app.rag.indexing.vector_store import VectorStoreFactory
 
 
@@ -25,11 +29,17 @@ class IndexManager:
         )
         self._indexes = {}
         self._embed_model = None
+        # 질의 임베딩 캐시. 관리자가 프로세스에서 공유되므로 요청 사이에 살아 있다.
+        self.query_cache = QueryEmbeddingCache(
+            self.settings.query_embedding_cache_max_entries
+        )
 
     def embed_model(self):
         """이 관리자가 만드는 모든 인덱스가 함께 쓰는 임베딩 모델(한 번만 생성)."""
         if self._embed_model is None:
-            self._embed_model = self.embedding_factory.create()
+            self._embed_model = with_query_cache(
+                self.embedding_factory.create(), self.settings, self.query_cache
+            )
         return self._embed_model
 
     def get_or_create(self, collection: str | None = None):

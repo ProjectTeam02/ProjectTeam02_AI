@@ -33,6 +33,10 @@ from llama_index.core.vector_stores import FilterOperator
 from app.api.dependencies import build_tutor_service
 from app.api.tutor_resources import TutorResources
 from app.core.config import get_settings
+from app.rag.indexing.query_embedding_cache import (
+    QueryEmbeddingCache,
+    with_query_cache,
+)
 from app.rag.ingestion.bok_terms_loader import BOKTermCatalog
 from app.rag.retrieval.llamaindex_retriever import LlamaIndexRetriever
 from app.rag.retrieval.types import RetrievedDocument
@@ -175,7 +179,7 @@ class CountingEmbedding:
         self.calls += 1
         if query in TERMS:
             self.term_calls += 1
-        return [1.0, 0.0]
+        return [1.0] + [0.0] * (get_settings().embedding_dimension - 1)
 
 
 def _matches(metadata: dict, filters) -> bool:
@@ -217,8 +221,30 @@ class FakeVectorIndex:
             node = TextNode(text=text, id_=node_id, metadata=values)
             self.nodes.append((node, score))
 
+        self.counting = embed_model
+        self.vector_store = _FakeVectorStore(self)
+
     def as_retriever(self, similarity_top_k, filters):
         return _FakeVectorRetriever(self, similarity_top_k, filters)
+
+
+class _FakeVectorStore:
+    """PGVectorStore.aget_nodes 자리: 임베딩 없이 메타데이터 필터만 적용한다.
+
+    DB는 순서를 보장하지 않으므로 일부러 넣은 순서의 역순으로 돌려준다.
+    """
+
+    def __init__(self, index):
+        self.index = index
+        self.lookups = 0
+
+    async def aget_nodes(self, node_ids=None, filters=None):
+        self.lookups += 1
+        return [
+            node
+            for node, _ in reversed(self.index.nodes)
+            if _matches(node.metadata, filters)
+        ]
 
 
 class FakeIndexManager:
@@ -317,12 +343,24 @@ def _catalog(tmp_path) -> BOKTermCatalog:
     return BOKTermCatalog(catalog_path, APPROVED)
 
 
-def _resources(tmp_path, top_k: int | None = None, llm=None) -> TutorResources:
-    """운영 DI(build_tutor_service)에 넣을 공유 자원. 바깥 경계만 가짜다."""
+def _resources(
+    tmp_path, top_k: int | None = None, llm=None, cache_entries: int | None = None
+) -> TutorResources:
+    """운영 DI(build_tutor_service)에 넣을 공유 자원. 바깥 경계만 가짜다.
+
+    임베딩 모델은 운영 IndexManager와 같은 ``with_query_cache``로 감싼다.
+    """
     settings = get_settings()
     if top_k is not None:
         settings = settings.model_copy(update={"retrieval_top_k": top_k})
-    index = FakeVectorIndex(CountingEmbedding())
+    if cache_entries is not None:
+        settings = settings.model_copy(
+            update={"query_embedding_cache_max_entries": cache_entries}
+        )
+    counting = CountingEmbedding()
+    cache = QueryEmbeddingCache(settings.query_embedding_cache_max_entries)
+    index = FakeVectorIndex(with_query_cache(counting, settings, cache))
+    index.counting = counting
     return TutorResources(
         settings=settings,
         tutor_settings=settings,
@@ -342,13 +380,15 @@ def _service(
     return service, context
 
 
-def _harness(tmp_path, top_k: int | None = None) -> Harness:
-    resources = _resources(tmp_path, top_k)
+def _harness(
+    tmp_path, top_k: int | None = None, cache_entries: int | None = None
+) -> Harness:
+    resources = _resources(tmp_path, top_k, cache_entries=cache_entries)
     service, context = _service(resources)
     index = resources.index_manager.index
     return Harness(
         service,
-        index.embed_model,
+        index.counting,
         index,
         resources.sparse_backend,
         resources.primary_llm,
@@ -401,16 +441,23 @@ EXPECTED_DOCUMENTS = [
     ("BOK-MARKET", "BOK-MARKET:0"),
 ]
 
+# D0 기준선(PR #93, 바꾸기 전): (가) 임베딩 4(용어 3), (나) 7(용어 4), (다) 4(용어 3),
+# VERIFIED 4(용어 3). 용어 검색을 메타데이터 조회로 바꾸고 질의 임베딩을 캐시해
+# 아래가 됐다. 반환 문서와 순서(EXPECTED_DOCUMENTS)는 그대로다.
 BASELINE = {
-    # 밀집 1 + 용어 1 + 관련 용어 2
-    "first_unscoped": {"embedding": 4, "term": 3, "llm": 1, "sparse": 1},
-    # 밀집: 범위 검색 안의 범위+전역 2 + Retriever 전역 보충 1, 용어: 범위·전역 각 1,
-    # 관련 용어 2
-    "first_scoped": {"embedding": 7, "term": 4, "llm": 1, "sparse": 2},
-    # 재작성 LLM 1 + 답변 LLM 1, 임베딩은 (가)와 같음
-    "follow_up_easier": {"embedding": 4, "term": 3, "llm": 2, "sparse": 1},
-    # VERIFIED면 개념 범위를 쓰지 않으므로 (가)와 같음
-    "first_verified": {"embedding": 4, "term": 3, "llm": 1, "sparse": 1},
+    # 밀집 1. 용어·관련 용어는 메타데이터 조회(DB) 2회
+    "first_unscoped": {"embedding": 1, "term": 0, "llm": 1, "sparse": 1, "lookups": 2},
+    # 밀집은 같은 질의 3회지만 캐시로 1회. 용어 범위·전역 + 관련 용어 조회 3회
+    "first_scoped": {"embedding": 1, "term": 0, "llm": 1, "sparse": 2, "lookups": 3},
+    # 재작성 LLM 1 + 답변 LLM 1
+    "follow_up_easier": {
+        "embedding": 1,
+        "term": 0,
+        "llm": 2,
+        "sparse": 1,
+        "lookups": 2,
+    },
+    "first_verified": {"embedding": 1, "term": 0, "llm": 1, "sparse": 1, "lookups": 2},
 }
 
 
@@ -438,6 +485,7 @@ async def _measure(tmp_path, name: str) -> dict:
         "term": harness.embedding.term_calls,
         "llm": harness.llm.calls,
         "sparse": harness.sparse.calls,
+        "lookups": harness.index.vector_store.lookups,
         "documents": [
             (item.document_id, item.chunk_id) for item in harness.context.documents
         ],
@@ -454,11 +502,25 @@ async def test_external_call_counts_per_request(tmp_path, name):
 
 
 @pytest.mark.asyncio
-async def test_vector_queries_match_embedding_calls(tmp_path):
-    """벡터 조회마다 질의 임베딩이 한 번씩 나간다(공유·재사용 없음)."""
-    harness = _harness(tmp_path)
+async def test_cache_off_embeds_each_vector_query(tmp_path):
+    """캐시를 끄면(0) 벡터 조회마다 질의 임베딩이 나간다. 결과는 같다."""
+    harness = _harness(tmp_path, cache_entries=0)
     await harness.service.answer_internal(_request(SCENARIOS["first_scoped"]))
-    assert harness.index.vector_queries == harness.embedding.calls
+    assert harness.index.vector_queries == 3
+    assert harness.embedding.calls == 3
+    assert harness.embedding.term_calls == 0
+    assert [
+        (item.document_id, item.chunk_id) for item in harness.context.documents
+    ] == EXPECTED_DOCUMENTS
+
+
+@pytest.mark.asyncio
+async def test_cache_survives_between_requests(tmp_path):
+    resources = _resources(tmp_path)
+    for _ in range(2):
+        service, _ = _service(resources)
+        await service.answer_internal(_request(SCENARIOS["first_unscoped"]))
+    assert resources.index_manager.index.counting.calls == 1
 
 
 @pytest.mark.asyncio
@@ -473,8 +535,8 @@ async def test_unapproved_chunk_never_reaches_generation(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_related_retrieval_still_embeds_when_top_k_is_full(tmp_path):
-    """top-k가 이미 찼으면 관련 용어 결과는 버려지지만 임베딩 호출은 나간다."""
+async def test_related_lookup_when_top_k_is_full_does_not_embed(tmp_path):
+    """top-k가 이미 찼으면 관련 용어 결과는 버려진다. 조회는 하지만 임베딩은 없다."""
     harness = _harness(tmp_path, top_k=3)
     await harness.service.answer_internal(_request(SCENARIOS["first_unscoped"]))
     assert [item.document_id for item in harness.context.documents] == [
@@ -482,5 +544,5 @@ async def test_related_retrieval_still_embeds_when_top_k_is_full(tmp_path):
         "DOC-RATE",
         "DOC-RATE",
     ]
-    assert harness.embedding.calls == 4
-    assert harness.embedding.term_calls == 3
+    assert harness.embedding.calls == 1
+    assert harness.embedding.term_calls == 0
