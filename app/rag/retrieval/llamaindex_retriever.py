@@ -1,6 +1,7 @@
 # 파일 역할: LlamaIndex 기반 RAG 검색·생성·메모리·인덱싱 기능을 제공합니다.
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from app.core.config import Settings, get_settings
@@ -37,9 +38,7 @@ class LlamaIndexRetriever:
             index = manager.get_or_create(self.settings.vector_store_collection)
             from llama_index.core.vector_stores import MetadataFilters
 
-            filters = self._filters(
-                concept_id, stage_id, concept_codes, document_ids
-            )
+            filters = self._filters(concept_id, stage_id, concept_codes, document_ids)
             llama_retriever = index.as_retriever(
                 similarity_top_k=top_k, filters=MetadataFilters(filters=filters)
             )
@@ -60,9 +59,7 @@ class LlamaIndexRetriever:
                 global_nodes = await global_retriever.aretrieve(query)
                 seen = {self._node_key(item) for item in nodes}
                 nodes.extend(
-                    item
-                    for item in global_nodes
-                    if self._node_key(item) not in seen
+                    item for item in global_nodes if self._node_key(item) not in seen
                 )
                 nodes = sorted(
                     nodes,
@@ -89,7 +86,14 @@ class LlamaIndexRetriever:
         concept_codes: list[str] | None = None,
         document_ids: list[str] | None = None,
     ) -> list[RetrievedDocument]:
-        # 함수 역할: 입력을 처리하고 필요한 결과를 반환합니다.
+        """용어가 같은 승인 청크 가운데 용어 임베딩과 가까운 것을 고른다.
+
+        필터와 순서는 예전과 같다(승인 상태·``document_ids``·``term``·
+        ``knowledge_scope=global``, 용어 임베딩과의 거리 순 상위
+        ``per_term_limit``개). 용어 임베딩은 인덱스 관리자의 용어 캐시를 거쳐
+        한 번 쓴 용어는 다시 부르지 않고, 용어별 조회는 동시에 실행한다.
+        결과는 예전처럼 용어 순서대로 모아 ``top_k``에서 멈춘다.
+        """
         if not terms:
             return []
         try:
@@ -100,11 +104,13 @@ class LlamaIndexRetriever:
                 manager = IndexManager(self.settings)
                 self.index_manager = manager
             index = manager.get_or_create(self.settings.vector_store_collection)
+            from llama_index.core.schema import QueryBundle
             from llama_index.core.vector_stores import MetadataFilter, MetadataFilters
 
-            results: list[RetrievedDocument] = []
             per_term_limit = max(1, min(2, top_k))
-            for term in terms:
+            term_embedding = getattr(manager, "aget_term_embedding", None)
+
+            async def lookup(term: str):
                 # The exact catalog is Global Knowledge. Scoped concept codes
                 # select the learning corpus, not the canonical term lookup.
                 filters = self._filters(None, None, None, document_ids)
@@ -114,8 +120,21 @@ class LlamaIndexRetriever:
                     similarity_top_k=per_term_limit,
                     filters=MetadataFilters(filters=filters),
                 )
-                nodes = await retriever.aretrieve(term)
-                results.extend(self._document(item, "exact") for item in nodes)
+                if term_embedding is None:
+                    return await retriever.aretrieve(term)
+                vector = await term_embedding(term)
+                return await retriever.aretrieve(
+                    QueryBundle(query_str=term, embedding=vector)
+                )
+
+            outcomes = await asyncio.gather(
+                *(lookup(term) for term in terms), return_exceptions=True
+            )
+            results: list[RetrievedDocument] = []
+            for outcome in outcomes:
+                if isinstance(outcome, BaseException):
+                    raise outcome
+                results.extend(self._document(item, "exact") for item in outcome)
                 if len(results) >= top_k:
                     break
             return results[:top_k]
@@ -209,9 +228,7 @@ class LlamaIndexRetriever:
         metadata = item.node.metadata or {}
         return (
             str(
-                metadata.get(
-                    "document_id", item.node.ref_doc_id or "unknown-document"
-                )
+                metadata.get("document_id", item.node.ref_doc_id or "unknown-document")
             ),
             str(metadata.get("chunk_id", item.node.node_id)),
         )

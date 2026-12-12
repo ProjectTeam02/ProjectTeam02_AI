@@ -61,6 +61,13 @@ INTERNAL_API_TOKEN=change-me
 첫 요청에서 다시 시도합니다. `TUTOR_WARMUP_EXTERNAL=true`로 켜면 고정 문자열로 임베딩 API를
 한 번 불러 외부 연결까지 미리 엽니다(기본값 `false`, 시작마다 임베딩 호출 1회).
 
+검색 질의의 임베딩은 프로세스 메모리에 캐시합니다(`QUERY_EMBEDDING_CACHE_MAX_ENTRIES`, 기본 256,
+`0`이면 끔). 키는 (임베딩 provider, 모델, 차원, 질의 문자열)이고, 같은 질의를 동시에 요청하면
+외부 호출은 한 번만 나갑니다. 키(질문)는 로그·예외·지표에 남기지 않으며, 저장된 벡터도 꺼낼 때
+차원을 다시 확인합니다. 용어 검색(BOK 용어 일치·관련 용어)은 예전처럼 용어 임베딩과 가까운
+청크를 찾되, 용어 임베딩은 별도 캐시(`TERM_EMBEDDING_CACHE_MAX_ENTRIES`, 기본 1024, `0`이면 끔)를
+거쳐 한 번 쓴 용어는 다시 부르지 않습니다. 캐시는 벡터를 float64 배열로 둡니다(항목당 약 12KB).
+
 Docker로 PostgreSQL을 실행할 때 호스트 포트는 `5433`입니다.
 
 **DB 구조의 기준은 백엔드 레포(ProjectTeam02_Back) `database/` 폴더입니다.**

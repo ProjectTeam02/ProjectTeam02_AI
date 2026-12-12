@@ -33,6 +33,11 @@ from llama_index.core.vector_stores import FilterOperator
 from app.api.dependencies import build_tutor_service
 from app.api.tutor_resources import TutorResources
 from app.core.config import get_settings
+from app.rag.indexing.query_embedding_cache import (
+    QueryEmbeddingCache,
+    cached_query_embedding,
+    with_query_cache,
+)
 from app.rag.ingestion.bok_terms_loader import BOKTermCatalog
 from app.rag.retrieval.llamaindex_retriever import LlamaIndexRetriever
 from app.rag.retrieval.types import RetrievedDocument
@@ -175,7 +180,7 @@ class CountingEmbedding:
         self.calls += 1
         if query in TERMS:
             self.term_calls += 1
-        return [1.0, 0.0]
+        return [1.0] + [0.0] * (get_settings().embedding_dimension - 1)
 
 
 def _matches(metadata: dict, filters) -> bool:
@@ -195,8 +200,12 @@ class _FakeVectorRetriever:
         self.top_k = top_k
         self.filters = filters
 
-    async def aretrieve(self, query: str):
-        await self.index.embed_model.aget_query_embedding(query)
+    async def aretrieve(self, query):
+        # LlamaIndex처럼 QueryBundle에 임베딩이 있으면 다시 임베딩하지 않는다.
+        if getattr(query, "embedding", None) is None:
+            await self.index.embed_model.aget_query_embedding(
+                getattr(query, "query_str", query)
+            )
         self.index.vector_queries += 1
         hits = [
             NodeWithScore(node=node, score=score)
@@ -217,16 +226,29 @@ class FakeVectorIndex:
             node = TextNode(text=text, id_=node_id, metadata=values)
             self.nodes.append((node, score))
 
+        self.counting = embed_model
+
     def as_retriever(self, similarity_top_k, filters):
         return _FakeVectorRetriever(self, similarity_top_k, filters)
 
 
 class FakeIndexManager:
-    def __init__(self, index):
+    """운영 IndexManager처럼 용어 임베딩을 용어 캐시로 얻는다."""
+
+    def __init__(self, index, settings=None):
         self.index = index
+        self.settings = settings or get_settings()
+        self.term_cache = QueryEmbeddingCache(
+            self.settings.term_embedding_cache_max_entries
+        )
 
     def get_or_create(self, collection=None):
         return self.index
+
+    async def aget_term_embedding(self, term):
+        return await cached_query_embedding(
+            self.term_cache, self.settings, self.index.counting, term
+        )
 
 
 class CountingSparse:
@@ -317,17 +339,29 @@ def _catalog(tmp_path) -> BOKTermCatalog:
     return BOKTermCatalog(catalog_path, APPROVED)
 
 
-def _resources(tmp_path, top_k: int | None = None, llm=None) -> TutorResources:
-    """운영 DI(build_tutor_service)에 넣을 공유 자원. 바깥 경계만 가짜다."""
+def _resources(
+    tmp_path, top_k: int | None = None, llm=None, cache_entries: int | None = None
+) -> TutorResources:
+    """운영 DI(build_tutor_service)에 넣을 공유 자원. 바깥 경계만 가짜다.
+
+    임베딩 모델은 운영 IndexManager와 같은 ``with_query_cache``로 감싼다.
+    """
     settings = get_settings()
     if top_k is not None:
         settings = settings.model_copy(update={"retrieval_top_k": top_k})
-    index = FakeVectorIndex(CountingEmbedding())
+    if cache_entries is not None:
+        settings = settings.model_copy(
+            update={"query_embedding_cache_max_entries": cache_entries}
+        )
+    counting = CountingEmbedding()
+    cache = QueryEmbeddingCache(settings.query_embedding_cache_max_entries)
+    index = FakeVectorIndex(with_query_cache(counting, settings, cache))
+    index.counting = counting
     return TutorResources(
         settings=settings,
         tutor_settings=settings,
         primary_llm=llm or CountingLLM(),
-        index_manager=FakeIndexManager(index),
+        index_manager=FakeIndexManager(index, settings),
         bok_catalog=_catalog(tmp_path),
         sparse_backend=CountingSparse(index),
     )
@@ -342,13 +376,15 @@ def _service(
     return service, context
 
 
-def _harness(tmp_path, top_k: int | None = None) -> Harness:
-    resources = _resources(tmp_path, top_k)
+def _harness(
+    tmp_path, top_k: int | None = None, cache_entries: int | None = None
+) -> Harness:
+    resources = _resources(tmp_path, top_k, cache_entries=cache_entries)
     service, context = _service(resources)
     index = resources.index_manager.index
     return Harness(
         service,
-        index.embed_model,
+        index.counting,
         index,
         resources.sparse_backend,
         resources.primary_llm,
@@ -401,15 +437,18 @@ EXPECTED_DOCUMENTS = [
     ("BOK-MARKET", "BOK-MARKET:0"),
 ]
 
+# D0 기준선(PR #93, 바꾸기 전): (가) 임베딩 4(용어 3), (나) 7(용어 4), (다) 4(용어 3),
+# VERIFIED 4(용어 3). 질의 임베딩 캐시와 용어 임베딩 캐시를 더해 아래가 됐다.
+# 용어 검색은 예전처럼 용어 임베딩과의 거리로 고르므로 반환 문서와 순서는 그대로다.
+# BASELINE은 캐시가 빈 첫 요청이다. 같은 용어가 다시 나오면 용어 임베딩은 0이다.
 BASELINE = {
     # 밀집 1 + 용어 1 + 관련 용어 2
     "first_unscoped": {"embedding": 4, "term": 3, "llm": 1, "sparse": 1},
-    # 밀집: 범위 검색 안의 범위+전역 2 + Retriever 전역 보충 1, 용어: 범위·전역 각 1,
-    # 관련 용어 2
-    "first_scoped": {"embedding": 7, "term": 4, "llm": 1, "sparse": 2},
-    # 재작성 LLM 1 + 답변 LLM 1, 임베딩은 (가)와 같음
+    # 밀집은 같은 질의 3회지만 질의 캐시로 1회. 범위·전역 용어 검색의 같은 용어는
+    # 용어 캐시로 1회, 관련 용어 2
+    "first_scoped": {"embedding": 4, "term": 3, "llm": 1, "sparse": 2},
+    # 재작성 LLM 1 + 답변 LLM 1
     "follow_up_easier": {"embedding": 4, "term": 3, "llm": 2, "sparse": 1},
-    # VERIFIED면 개념 범위를 쓰지 않으므로 (가)와 같음
     "first_verified": {"embedding": 4, "term": 3, "llm": 1, "sparse": 1},
 }
 
@@ -454,11 +493,50 @@ async def test_external_call_counts_per_request(tmp_path, name):
 
 
 @pytest.mark.asyncio
-async def test_vector_queries_match_embedding_calls(tmp_path):
-    """벡터 조회마다 질의 임베딩이 한 번씩 나간다(공유·재사용 없음)."""
-    harness = _harness(tmp_path)
+async def test_cache_off_embeds_each_vector_query(tmp_path):
+    """질의 캐시를 끄면(0) 밀집 벡터 조회마다 질의 임베딩이 나간다. 결과는 같다."""
+    harness = _harness(tmp_path, cache_entries=0)
     await harness.service.answer_internal(_request(SCENARIOS["first_scoped"]))
-    assert harness.index.vector_queries == harness.embedding.calls
+    assert harness.embedding.calls - harness.embedding.term_calls == 3
+    assert [
+        (item.document_id, item.chunk_id) for item in harness.context.documents
+    ] == EXPECTED_DOCUMENTS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", list(SCENARIOS))
+async def test_warm_caches_leave_one_query_embedding(tmp_path, name):
+    """같은 용어가 다시 나오면 용어 임베딩은 0이고, 새 검색어의 질의 임베딩만 남는다.
+
+    이어지는 질문은 가짜 LLM의 재작성 결과가 매번 같아 검색어도 같으므로 0회다.
+    """
+    resources = _resources(tmp_path)
+    service, _ = _service(resources)
+    await service.answer_internal(_request(SCENARIOS[name]))
+    counting = resources.index_manager.index.counting
+    before, before_terms = counting.calls, counting.term_calls
+
+    service, context = _service(resources)
+    second = dict(SCENARIOS[name])
+    second["question"] = second["question"].replace("뭐야?", "무엇인가요?")
+    second["question"] = second["question"].replace("설명해줘", "설명해 주세요")
+    await service.answer_internal(_request(second))
+
+    expected_query_embeddings = 0 if name == "follow_up_easier" else 1
+    assert counting.calls - before == expected_query_embeddings
+    assert counting.term_calls - before_terms == 0
+    assert [
+        (item.document_id, item.chunk_id) for item in context.documents
+    ] == EXPECTED_DOCUMENTS
+
+
+@pytest.mark.asyncio
+async def test_identical_request_reuses_both_caches(tmp_path):
+    resources = _resources(tmp_path)
+    for _ in range(2):
+        service, _ = _service(resources)
+        await service.answer_internal(_request(SCENARIOS["first_unscoped"]))
+    assert resources.index_manager.index.counting.calls == 4
 
 
 @pytest.mark.asyncio
@@ -474,7 +552,10 @@ async def test_unapproved_chunk_never_reaches_generation(tmp_path):
 
 @pytest.mark.asyncio
 async def test_related_retrieval_still_embeds_when_top_k_is_full(tmp_path):
-    """top-k가 이미 찼으면 관련 용어 결과는 버려지지만 임베딩 호출은 나간다."""
+    """top-k가 이미 찼으면 관련 용어 결과는 버려진다.
+
+    용어 캐시가 비었으면 그 용어의 임베딩은 나간다.
+    """
     harness = _harness(tmp_path, top_k=3)
     await harness.service.answer_internal(_request(SCENARIOS["first_unscoped"]))
     assert [item.document_id for item in harness.context.documents] == [
