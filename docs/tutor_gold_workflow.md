@@ -97,11 +97,12 @@ OPENROUTER_API_KEY=... .venv/bin/python scripts/openrouter_smoke_test.py --execu
 # 별도 adjudication으로 추출한 일부 사례만 Interim 비교
 OPENROUTER_API_KEY=... .venv/bin/python scripts/compare_tutor_models.py \
   data/evaluation/tutor_interim_approved.jsonl \
-  --stage interim --execute --max-cost-usd 1.0
+  --stage interim --execute --max-cost-usd 1.0 --run-location <실행 위치 이름표>
 
 # 승인 후에만 최종 모델 비교
 OPENROUTER_API_KEY=... .venv/bin/python scripts/compare_tutor_models.py \
   data/evaluation/tutor_test_100_approved.jsonl --stage final --execute \
+  --run-location <실행 위치 이름표> \
   --output data/evaluation/tutor_model_results_live.jsonl
 ```
 

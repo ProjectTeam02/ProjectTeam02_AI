@@ -6,6 +6,7 @@ import asyncio
 import logging
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Callable
 
 from app.core.config import Settings, get_settings
@@ -33,6 +34,9 @@ from app.rag.retrieval.retriever import InMemoryRetriever, Retriever
 
 logger = logging.getLogger(__name__)
 
+# Live comparison calls always go through the OpenRouter boundary.
+LIVE_PROVIDER = "openrouter"
+
 
 @dataclass(slots=True)
 class _MockResponse:
@@ -45,9 +49,11 @@ class _MockLLM:
 
     def __init__(self, model_id: str):
         self.model_id = model_id
+        self.calls = 0
 
     async def acomplete(self, prompt: str) -> _MockResponse:
         del prompt
+        self.calls += 1
         return _MockResponse(
             text="모의 실행입니다. 실제 모델 호출 없이 공통 튜터 경로를 검증했습니다.",
             raw={
@@ -105,11 +111,14 @@ class _BudgetedLLM:
         self.inner = inner
         self.budget = budget
         self.model_id = getattr(inner, "model_id", "unknown")
+        # Provider attempts made through this wrapper, retries included.
+        self.calls = 0
 
     async def acomplete(self, prompt: str):
         for attempt in range(self.budget.max_retries + 1):
             await self.budget.wait_for_rate_limit()
             self.budget.reserve_call()
+            self.calls += 1
             try:
                 return await self.inner.acomplete(prompt)
             except Exception:
@@ -145,60 +154,111 @@ class ModelComparisonRunner:
         resume: bool = True,
         max_cases: int | None = None,
         run_label: str | None = None,
+        repetitions: int = 1,
+        run_location: str | None = None,
     ) -> list[ComparisonResult]:
-        """Run the batch sequentially and append each result immediately."""
+        """Run the batch sequentially and append each result immediately.
 
+        Models are interleaved: for every repetition and case, each model runs
+        once before the next case starts, and the starting model rotates, so a
+        slow period of the provider does not fall on one model only.
+        ``run_location`` is a label given by the person running the batch; it is
+        recorded as given and never inferred.
+        """
+
+        if repetitions < 1:
+            raise ValueError("repetitions must be at least 1")
         selected_cases = cases[:max_cases] if max_cases is not None else cases
         mode = run_label or ("live" if execute else "mock")
         store = JsonlResultStore(output_path)
         results: list[ComparisonResult] = []
         budget = self.budget or ComparisonBudget()
+        conditions = _RunConditions(run_location=run_location)
+
+        generators: dict[str, AnswerGenerator] = {}
+        build_errors: dict[str, Exception] = {}
+        unavailable: set[str] = set()
         for spec in self.model_specs:
             metadata = self.model_metadata.get(spec.model_id)
             if execute and metadata is not None and not metadata.available:
-                for case in selected_cases:
-                    result = _error_result(
-                        case,
-                        spec,
-                        mode,
-                        ConfigurationError(metadata.reason or "model unavailable"),
-                        metadata,
-                    )
-                    result.status = "excluded_unavailable_model"
-                    store.append(result)
-                    results.append(result)
+                unavailable.add(spec.model_id)
                 continue
             try:
-                generator = self._build_generator(spec, execute, budget)
+                generators[spec.model_id] = self._build_generator(
+                    spec, execute, budget
+                )
             except Exception as exc:
-                for case in selected_cases:
-                    if resume and store.is_completed(case.case_id, spec.model_id, mode):
+                build_errors[spec.model_id] = exc
+        # Route = the provider setting the generators are built with.
+        route = LIVE_PROVIDER if execute else "mock"
+
+        called_models: set[str] = set()
+        for repetition in range(1, repetitions + 1):
+            for case_index, case in enumerate(selected_cases):
+                offset = (repetition - 1 + case_index) % max(1, len(self.model_specs))
+                ordered = self.model_specs[offset:] + self.model_specs[:offset]
+                for spec in ordered:
+                    metadata = self.model_metadata.get(spec.model_id)
+                    row_conditions = conditions.for_row(
+                        repetition=repetition, route=route, spec=spec
+                    )
+                    if spec.model_id in unavailable:
+                        result = _error_result(
+                            case,
+                            spec,
+                            mode,
+                            ConfigurationError(metadata.reason or "model unavailable"),
+                            metadata,
+                            row_conditions,
+                        )
+                        result.status = "excluded_unavailable_model"
+                        store.append(result)
+                        results.append(result)
                         continue
-                    result = _error_result(case, spec, mode, exc, metadata)
-                    store.append(result)
-                    results.append(result)
-                continue
-            for case in selected_cases:
-                if resume and store.is_completed(case.case_id, spec.model_id, mode):
-                    continue
-                if execute and budget.exhausted:
-                    result = _error_result(
+                    if resume and store.is_completed(
+                        case.case_id, spec.model_id, mode, repetition
+                    ):
+                        continue
+                    if spec.model_id in build_errors:
+                        result = _error_result(
+                            case,
+                            spec,
+                            mode,
+                            build_errors[spec.model_id],
+                            metadata,
+                            row_conditions,
+                        )
+                        store.append(result)
+                        results.append(result)
+                        continue
+                    if execute and budget.exhausted:
+                        result = _error_result(
+                            case,
+                            spec,
+                            mode,
+                            EvaluationBudgetExceeded("maximum evaluation cost reached"),
+                            metadata,
+                            row_conditions,
+                        )
+                        result.status = "blocked_budget"
+                        store.append(result)
+                        results.append(result)
+                        continue
+                    result = await self._run_case(
                         case,
                         spec,
+                        generators[spec.model_id],
                         mode,
-                        EvaluationBudgetExceeded("maximum evaluation cost reached"),
-                        metadata,
+                        row_conditions,
+                        first_call=spec.model_id not in called_models,
                     )
-                    result.status = "blocked_budget"
+                    if result.first_call_for_model is not None:
+                        called_models.add(spec.model_id)
+                    budget.record_cost(result.estimated_cost_usd)
+                    if execute and budget.exhausted:
+                        result.status = "blocked_budget"
                     store.append(result)
                     results.append(result)
-                    continue
-                result = await self._run_case(case, spec, generator, mode)
-                budget.record_cost(result.estimated_cost_usd)
-                if execute and budget.exhausted:
-                    result.status = "blocked_budget"
-                store.append(result)
-                results.append(result)
         return results
 
     async def _run_case(
@@ -207,9 +267,15 @@ class ModelComparisonRunner:
         spec: ModelSpec,
         generator: AnswerGenerator,
         mode: str,
+        conditions: dict | None = None,
+        *,
+        first_call: bool = True,
     ) -> ComparisonResult:
+        conditions = dict(conditions or {})
+        conditions["started_at"] = _utc_now()
         started = time.perf_counter()
         usage: dict[str, int | None] = {}
+        calls_before = _call_count(generator.llm)
         # The generator is shared across cases. generate() is not called when no
         # evidence is retrieved, so clear its usage first; otherwise the previous
         # case's tokens and cost would be recorded on this row.
@@ -299,6 +365,9 @@ class ModelComparisonRunner:
                 output_tokens_per_second=(
                     timing.output_tokens_per_second if timing else None
                 ),
+                **_call_conditions(
+                    conditions, generator.llm, calls_before, first_call, timing
+                ),
             )
         except Exception as exc:
             logger.warning(
@@ -323,6 +392,13 @@ class ModelComparisonRunner:
                 provider_status=_provider_status(exc),
                 model_metadata=_metadata_dict(self.model_metadata.get(spec.model_id)),
                 context_variant=case.context_variant,
+                **_call_conditions(
+                    conditions,
+                    generator.llm,
+                    calls_before,
+                    first_call,
+                    timed.last_timing if timed is not None else None,
+                ),
             )
 
     def _build_generator(
@@ -331,7 +407,7 @@ class ModelComparisonRunner:
         if not execute:
             return AnswerGenerator(llm=_MockLLM(spec.model_id), settings=self.settings)
         model_settings = self.settings.model_copy(
-            update={"llm_model": spec.model_id, "llm_provider": "openrouter"}
+            update={"llm_model": spec.model_id, "llm_provider": LIVE_PROVIDER}
         )
         metadata = self.model_metadata.get(spec.model_id)
         supported_parameters = (
@@ -362,6 +438,51 @@ class ModelComparisonRunner:
     ):
         del spec
         return LLMFactory(settings).create(supported_parameters)
+
+
+@dataclass(slots=True)
+class _RunConditions:
+    run_location: str | None = None
+
+    def for_row(self, *, repetition: int, route: str, spec: ModelSpec) -> dict:
+        return {
+            "repetition": repetition,
+            "run_location": self.run_location,
+            "route": route,
+            "requested_model_id": spec.model_id,
+        }
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def _call_count(llm) -> int:
+    value = getattr(llm, "calls", 0)
+    return value if isinstance(value, int) else 0
+
+
+def _call_conditions(
+    conditions: dict,
+    llm,
+    calls_before: int,
+    first_call: bool,
+    timing,
+) -> dict:
+    """Per-row call conditions. Rows without a provider call keep call-level
+    values (first call, retries, streaming, response route) as None."""
+    attempts = _call_count(llm) - calls_before
+    called = attempts > 0
+    return {
+        **conditions,
+        "first_call_for_model": first_call if called else None,
+        "retry_count": attempts - 1 if called else None,
+        "streamed": timing.streamed if called and timing else None,
+        "response_model": timing.response_model if called and timing else None,
+        "response_provider": (
+            timing.response_provider if called and timing else None
+        ),
+    }
 
 
 def _elapsed_ms(started: float) -> int:
@@ -474,7 +595,11 @@ def _error_result(
     mode: str,
     exc: Exception,
     metadata: OpenRouterModelMetadata | None = None,
+    conditions: dict | None = None,
 ) -> ComparisonResult:
+    # No provider call was made for these rows.
+    row_conditions = dict(conditions or {})
+    row_conditions.setdefault("started_at", _utc_now())
     return ComparisonResult(
         case_id=case.case_id,
         model_id=spec.model_id,
@@ -488,6 +613,7 @@ def _error_result(
         provider_status=_provider_status(exc),
         model_metadata=_metadata_dict(metadata),
         context_variant=case.context_variant,
+        **row_conditions,
     )
 
 

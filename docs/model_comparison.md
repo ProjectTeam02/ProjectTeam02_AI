@@ -98,6 +98,7 @@ API 키 없이 현재 모델 가용성·가격·지원 파라미터만 확인하
 OPENROUTER_API_KEY=... .venv/bin/python scripts/compare_tutor_models.py \
   data/evaluation/tutor_model_cases.jsonl \
   --output reports/model_comparison/live_results.jsonl --execute \
+  --run-location <실행 위치 이름표> \
   --max-calls 10 --max-cost-usd 1.0 --max-retries 1
 ```
 
@@ -108,8 +109,8 @@ OPENROUTER_API_KEY=... .venv/bin/python scripts/compare_tutor_models.py \
 지원하지 않는 모델에는 해당 파라미터를 전달하지 않습니다.
 
 프로세스가 중단되면 같은 명령을 다시 실행하면 됩니다. 성공(`ok`, `mock`,
-`no_evidence`)한 동일 모드의 `(case_id, model_id)` 행은 건너뛰고, 오류 행은
-재시도합니다. `--no-resume`를 사용하면 완료 행도 다시 실행합니다.
+`smoke_ok`, `no_evidence`)한 동일 모드·동일 반복 순번의 `(case_id, model_id)` 행은
+건너뛰고, 오류 행은 재시도합니다. 반복 순번이 없는 이전 결과 행은 순번 1로 봅니다. `--no-resume`를 사용하면 완료 행도 다시 실행합니다.
 
 특정 모델만 소규모로 확인할 수도 있습니다.
 
@@ -135,13 +136,13 @@ OPENROUTER_API_KEY=... .venv/bin/python scripts/compare_tutor_models.py \
 TUTOR_LLM_PROVIDER=openrouter TUTOR_LLM_MODEL=<운영 SSM의 TUTOR_LLM_MODEL> \
   .venv/bin/python scripts/compare_tutor_models.py CASES.jsonl \
   --include-production-baseline --stage live_smoke --execute \
-  --max-cases 20 --max-cost-usd 0.5 --output reports/model_comparison/g2_<날짜>.jsonl
+  --run-location <실행 위치 이름표> --max-cases 20 --max-cost-usd 0.5 --output reports/model_comparison/g2_<날짜>.jsonl
 ```
 
 결과 행에는 모델 ID, 모드, 상태, 전체 지연시간, 입력 hash, prompt version,
 grounding 상태, 인용 청크, provider usage, reasoning token(제공되는 경우),
-계산 가능한 비용, 안전한 오류 유형/코드가 들어갑니다. 원문 프롬프트는
-결과에 저장하지 않습니다.
+계산 가능한 비용, 안전한 오류 유형/코드, 호출 조건(`conditions`, 아래 "응답 시간
+측정 규칙")이 들어갑니다. 원문 프롬프트는 결과에 저장하지 않습니다.
 
 답변 생성 호출의 시간도 따로 남깁니다(`app/model_comparison/timing.py`, 비교 실행기 전용).
 
@@ -159,12 +160,78 @@ grounding 상태, 인용 청크, provider usage, reasoning token(제공되는 �
 정확성·grounding·오개념 진단·개인화·교수 전략 점수는 검수된 gold 필드와 별도
 평가기를 연결한 뒤 산출해야 하며, 현재 구현은 점수를 임의로 만들지 않습니다.
 
+## 응답 시간 측정 규칙
+
+LLM 응답 시간은 어디서 호출했는지(개발 노트북인지, 운영과 같은 리전의 서버인지), 어떤 경유 방식과 API 제공자를
+거쳤는지, 그 시각의 라우팅 상태에 따라 달라진다. 그래서 한 번 잰 완료 시간으로 모델이 빠르다·느리다고 말하지 않는다.
+
+1. 응답 시간 수치는 **조건과 표본 수와 함께만** 적는다. 조건은 아래 `conditions` 항목이다. 조건이 하나라도 다른 실행은
+   한 줄로 합치지 않는다.
+2. 같은 사례를 모델마다 여러 번 실행한다(`--repeat N`). 실행 순서는 모델을 몰아서 돌리지 않고 사례마다 모든 모델을 한 번씩
+   번갈아 돌리며, 사례·반복마다 시작 모델을 바꾼다. 특정 시간대의 지연이 한 모델에만 몰리지 않게 하기 위해서다.
+3. 모델마다 그 실행의 첫 호출(연결 수립 포함)은 분포에서 빼고 따로 적는다.
+4. 표본 수가 기준에 못 미치는 조합은 수치 옆에 "표본 부족"을 적고 순위에 넣지 않는다. 기준 값은 집계할 때
+   `--min-samples`로 받으며 기본값이 없다. 사용한 기준 값을 결과와 함께 적는다.
+5. 순위는 경유 방식·실행 위치·스트리밍·프롬프트 버전이 같은 조합 안에서만 매긴다.
+6. 응답 시간과 비용을 추정해서 채우지 않는다. 응답에 없는 값은 `null`이다.
+
+### 결과 행의 호출 조건 (`schema_version` 2)
+
+| 항목 (`conditions.*`) | 뜻 | 값이 없을 때 |
+|---|---|---|
+| `run_location` | 실행한 사람이 `--run-location`으로 준 이름표(예: `dev-laptop-seoul`, `ec2-ap-northeast-2`). 추측해서 채우지 않는다. `--execute`에서는 필수 | 모의 실행에서 생략하면 `null` |
+| `started_at` | 그 행의 실행 시작 시각(UTC, ISO 8601) | — |
+| `route` | 경유 방식. 생성기를 만든 Settings의 provider 값(live는 `openrouter`, 모의 실행은 `mock`) | — |
+| `requested_model_id` | 요청한 모델 ID | — |
+| `response_model` | provider 응답이 돌려준 모델 값 | 응답에 없거나 호출이 없으면 `null` |
+| `response_provider` | provider 응답이 돌려준 제공자 값(OpenRouter의 `provider`) | 응답에 없거나 호출이 없으면 `null` |
+| `repetition` | 반복 순번(1부터) | 이전 행은 1로 본다 |
+| `first_call_for_model` | 그 실행에서 이 모델의 첫 생성 호출인지 | 생성 호출이 없으면(`no_evidence`, 오류 전 차단) `null` |
+| `retry_count` | 성공 또는 최종 실패까지의 재시도 횟수 | 생성 호출이 없으면 `null` |
+| `streamed` | 스트리밍으로 받았는지 | 생성 호출이 없으면 `null` |
+
+프롬프트 버전(`prompt_version`)과 입력·출력 토큰 수(`usage.input_tokens`, `usage.output_tokens`)는 기존 항목을 그대로 쓴다.
+
+### 반복 실행과 집계
+
+```bash
+# 실제 호출은 승인 뒤에만. 호출 수 = 모델 수 × 사례 수 × N (재시도 별도)
+OPENROUTER_API_KEY=... .venv/bin/python scripts/compare_tutor_models.py CASES.jsonl \
+  --stage live_smoke --execute --repeat N --run-location <실행 위치 이름표> \
+  --max-cases K --max-calls <상한> --max-cost-usd <상한> \
+  --output reports/model_comparison/<실행 이름>.jsonl
+
+# 외부 호출 없음. 표본 기준 값은 직접 정해서 준다
+.venv/bin/python scripts/summarize_comparison_latency.py \
+  reports/model_comparison/<실행 이름>.jsonl --min-samples <기준> \
+  [--rank-by generation_ms|ttft_ms|latency_ms] [--mode live_smoke]
+```
+
+반복 순번은 완료 판단 키에 들어간다. 같은 출력 파일에 `--repeat 3`으로 이어 실행하면 이미 끝난 순번 1·2는 건너뛰고
+순번 3만 실행한다. 실행 위치나 경유 방식을 바꾼 실행은 출력 파일을 따로 쓴다(같은 파일에 쓰면 완료된 행으로 보고 건너뛴다).
+
+집계(`app/model_comparison/latency_summary.py`)는 조건 조합(요청 모델, 경유 방식, 응답한 제공자, 실행 위치, 스트리밍,
+프롬프트 버전)마다 표본 수, 생성 시간·첫 토큰 시간·전체 시간의 중간값·p95·최소·최대, 초당 출력 토큰 중간값을 낸다.
+백분위는 nearest-rank(p95 = 작은 쪽부터 `ceil(0.95 × n)`번째 값)다. 호출 조건이 없는 이전 행은 "조건 미기록"으로 따로
+보이고 순위에 넣지 않는다. 오류·예산 차단 행은 분포에 넣지 않고 상태별 건수로만 적는다.
+
+### 조건이 남아 있지 않은 이전 수치
+
+아래 기록의 응답 시간 수치는 지우지 않는다. 다만 다음 조건이 결과 행에 없으므로 이 규칙의 비교 근거로 쓰지 않는다.
+
+| 기록 | 남아 있는 조건 | 남아 있지 않은 조건 |
+|---|---|---|
+| 프롬프트 버전 예비 비교 (2026-12-01)의 "지연 p50 / p95" | 모델, 프롬프트 버전, 사례 수 | 실행 위치, 응답한 제공자, 반복(사례당 1회), 첫 호출 제외 여부. 생성 23건 기준 |
+| 생성 속도 예비 비교 (G2, 2026-12-02)의 첫 토큰·생성 시간·출력 토큰/초 | 모델, 프롬프트 버전, 실행 시각, 실행 위치(문서에만 "개발 노트북(서울)"), 첫 호출 제외 | 결과 행의 실행 위치, 응답한 제공자, 반복(사례당 1회). 모델마다 표본 6건 |
+| 출력 길이 점검 (G3, 2026-12-02)의 토큰당 생성 시간·첫 토큰 비중 | G2와 같음(G2 결과 재집계) | G2와 같음 |
+| G2 절의 "운영 측정(2.6~3.9초)" | 운영 쪽 측정이라는 것 | 측정 출처, 표본 수, 분포, 실행 조건 |
+
 ## 형식 준수 지표 (LLM 없음)
 
 `scripts/format_compliance_report.py`는 결과 JSONL을 `(prompt_version, model_id)`별로
 묶어 건수와 비율만 출력합니다(`app/evaluation/format_compliance.py`). 보류 판정은
 `grounding_status`로 하고, 형식 지표의 분모는 보류되지 않은 답변입니다. 프롬프트
-버전이 다르면 `--output`을 따로 써야 합니다. 결과 저장소는 `(case_id, model_id, mode)`로
+버전이 다르면 `--output`을 따로 써야 합니다. 결과 저장소는 `(case_id, model_id, mode, 반복 순번)`으로
 완료를 판단하므로 같은 파일에 이어 쓰면 새 버전 실행이 건너뛰어집니다.
 
 지표는 출처 줄 위치, 확인 질문 1개, 문장 수 4~7, 마크다운 없음, 내부 식별자 비노출에 더해 관리용 항목 없음(URL, `검수=` 같은 라벨, 검색방식)과 느낌표·이모지 없음까지 7개입니다(`all_format_checks_rate`는 7개 모두 충족한 비율). 출처 이름 언급(`names_source_when_available`)은 v3.1 프롬프트 규칙과 같게, 인용한 문서에 발행처와 제목이 **둘 다** 있는 답변만 분모로 따로 세고(`source_name_applicable_count`), 본문이 그 발행처와 제목을 둘 다 말해야 통과로 봅니다. 하나라도 없으면 프롬프트가 "학습자료에는"이라고만 쓰게 하므로 해당 없음입니다. 이름은 사례 파일의 근거에서만 가져오고 만들어 내지 않습니다.
