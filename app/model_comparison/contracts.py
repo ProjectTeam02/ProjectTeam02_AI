@@ -197,6 +197,8 @@ class ComparisonResult:
             "answer": self.answer,
             "rewritten_query": self.rewritten_query,
             "grounding_status": self.grounding_status,
+            "grounding": self.grounding,
+            "output_truncated": self.output_truncated,
             "citations": self.citations,
             "usage": self.usage,
             "estimated_cost_usd": self.estimated_cost_usd,

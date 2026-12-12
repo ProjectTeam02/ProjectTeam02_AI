@@ -8,6 +8,7 @@ from app.rag.generation.answer_generator import (
     TUTOR_PROMPT_VERSION,
     AnswerGenerator,
 )
+from app.rag.grounding.citation_markers import citation_labels, parse_citations
 from app.rag.grounding.citation_validator import CitationValidator
 from app.rag.memory.context_builder import ContextBuilder, ContextBundle
 from app.rag.retrieval.types import RetrievedDocument
@@ -52,9 +53,9 @@ def _delivered(answer: str) -> bool:
     return result.valid and result.grounded
 
 
-def test_prompt_version_is_v3_1():
-    # v3 본문에 [성격]과 출처 이름 규칙을 더한 개정판이라 버전을 올렸다.
-    assert TUTOR_PROMPT_VERSION == "tutor-v3.1-teaching-moves"
+def test_prompt_version_is_v3_2():
+    # v3.1의 출처 규칙을 근거 블록의 번호 인용표기를 옮기는 규칙으로 바꾼 개정판이다.
+    assert TUTOR_PROMPT_VERSION == "tutor-v3.2-citation-label"
 
 
 def test_prompt_contains_query_and_context_verbatim():
@@ -75,10 +76,18 @@ def test_prompt_contains_query_and_context_verbatim():
 
 
 def test_prompt_citation_format_is_parsed_by_validator():
-    assert "[출처: 문서ID/청크ID]" in TUTOR_PROMPT_RULES
-    citation = "[출처: doc-rate-001/chunk-001]"
-    references = CitationValidator._citation_pattern.findall(citation)
-    assert references == [("doc-rate-001", "chunk-001")]
+    # 프롬프트는 번호 표기를 옮기게 하고, 문서ID/청크ID를 직접 쓰지 않게 한다.
+    assert "'인용표기=[출처: 번호]'" in TUTOR_PROMPT_RULES
+    assert "[출처: 문서ID/청크ID]" not in TUTOR_PROMPT_RULES
+    assert "학습자료에 없는 번호를 쓰거나" in TUTOR_PROMPT_RULES
+    assert "내부 코드와 ID는 답변에 쓰지 않는다" in TUTOR_PROMPT_RULES
+    source = RetrievedDocument(
+        content="x", source="fixture", document_id="doc-rate-001", chunk_id="chunk-001"
+    )
+    labels = citation_labels([source])
+    for citation in ("[출처: 1]", "[출처: doc-rate-001/chunk-001]"):
+        references = parse_citations(citation, [source], labels).references
+        assert references == [("doc-rate-001", "chunk-001")]
 
 
 def test_prompt_names_blocks_that_context_builder_emits():
@@ -158,3 +167,40 @@ def test_answer_naming_publisher_and_title_passes_default_threshold():
     )
     result = _validator().validate_and_build(answer, [_named_document()])
     assert result.valid and result.grounded
+
+
+def test_citation_label_item_is_first_in_each_evidence_block():
+    # 프롬프트가 가리키는 '인용표기=' 항목이 근거 블록의 첫 항목이고, 순서대로 1부터다.
+    docs_text = ContextBuilder._docs_text([_document(), _named_document()])
+    blocks = docs_text.split("\n\n")
+    assert blocks[0].startswith("인용표기=[출처: 1]; 문서ID=doc-rate-001; ")
+    assert blocks[1].startswith("인용표기=[출처: 2]; 문서ID=doc-rate-001; ")
+
+
+def test_citation_label_survives_budget_truncation():
+    # 컨텍스트가 잘려도 본문이 일부라도 남은 문서는 인용표기가 온전하고 대응에 남는다.
+    documents = [
+        RetrievedDocument(
+            content=f"{index}번 자료 본문 " + "기준금리 설명 문장. " * 40,
+            source="fixture",
+            document_id=f"doc-{index}",
+            chunk_id=f"doc-{index}:0123456789ab:{index}",
+            review_status="approved",
+        )
+        for index in range(6)
+    ]
+    bundle = ContextBuilder(max_tokens=400).build(
+        history=[], retrieved_context=documents, current_question="기준금리?"
+    )
+    text = bundle.text
+    assert "[컨텍스트가 토큰 예산에 맞춰 일부 생략되었습니다.]" in text
+    shown = [i for i in range(6) if f"{i}번 자료 본문" in text]
+    assert shown and len(shown) < len(documents)
+    for index in shown:
+        label = f"인용표기=[출처: {index + 1}]; "
+        assert text.index(label) < text.index(f"{index}번 자료 본문")
+        assert bundle.citation_labels[index + 1] == documents[index].citation_key()
+    # 보이지 않은 근거의 번호는 대응에 없다.
+    assert all(number - 1 in shown or f"인용표기=[출처: {number}]; " in text
+               for number in bundle.citation_labels)
+    assert len(bundle.citation_labels) < len(documents)

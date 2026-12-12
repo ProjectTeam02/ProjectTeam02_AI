@@ -9,7 +9,9 @@ from app.core.exceptions import GenerationError, GenerationTimeoutError
 from app.rag.memory.context_builder import ContextBundle
 
 logger = logging.getLogger(__name__)
-TUTOR_PROMPT_VERSION = "tutor-v3.1-teaching-moves"
+TUTOR_PROMPT_VERSION = "tutor-v3.2-citation-label"
+# provider가 출력 상한에 닿아 멈췄을 때 돌려주는 종료 사유 값.
+_LENGTH_FINISH_REASONS = frozenset({"length", "max_tokens"})
 
 # 답변 프롬프트 규칙 본문. 문구를 바꾸면 TUTOR_PROMPT_VERSION도 올린다.
 TUTOR_PROMPT_RULES = (
@@ -42,12 +44,15 @@ TUTOR_PROMPT_RULES = (
     '발행처와 제목이 주어져 있으면 "(발행처) 자료의 \'(제목)\' 항목에는"처럼 쓰고, '
     '\'(없음)\'이면 "학습자료에는"이라고만 쓴다. 이름을 지어내지 않는다. 학습자는 '
     '답이 어디서 왔는지 볼 수 있어야 믿을 수 있다.\n'
-    '- 답변 마지막 줄에 실제로 사용한 자료를 [출처: 문서ID/청크ID] 형식으로 적는다.'
-    ' 학습자료에 적힌 ID만 쓴다.\n'
+    "- 답변 마지막 줄에 실제로 사용한 자료의 출처를 적는다. 학습자료마다 첫머리에 '인"
+    "용표기=[출처: 번호]'가 적혀 있다. 사용한 자료의 그 표기를 대괄호까지 그대로 옮겨 "
+    "적는다. 자료를 여러 개 썼으면 표기를 하나씩 따로 적고 사이를 한 칸 띄운다. 번호"
+    "를 바꾸거나 지어내지 않고, 문서ID나 청크ID, 자료의 이름이나 주소로 바꿔 쓰지 않는"
+    "다. 사용하지 않은 자료의 표기는 적지 않는다.\n"
     '- 학습자료 블록의 URL, 버전, 검수, 검색방식 같은 관리용 항목은 답변에 옮기지 '
     '않는다.\n'
-    '- 답변은 전달 전에 자동 검증된다. 출처 표기가 없거나, 학습자료에 없는 ID를 쓰'
-    '거나, 학습자료와 겹치는 내용이 너무 적으면 답변 전체가 보류 문구로 바뀐다. 그'
+    '- 답변은 전달 전에 자동 검증된다. 출처 표기가 없거나, 학습자료에 없는 번호를 '
+    '쓰거나, 학습자료와 겹치는 내용이 너무 적으면 답변 전체가 보류 문구로 바뀐다. 그'
     '래서 모든 답변에는 학습자료에 근거한 설명이 한 문장 이상 있어야 한다.\n'
     '\n'
     '[답변 구성]\n'
@@ -96,8 +101,8 @@ TUTOR_PROMPT_RULES = (
     '안내한다.\n'
     '- 오답 한 번이나 "미확정 오개념 가설"은 관찰이지 판정이 아니다. 설명의 초점을 '
     '정하는 데 쓰고, "잘못 알고 계시네요"처럼 단정하지 말고 확인 질문으로 확인한다.\n'
-    '- 정답률·취약도·숙련도 수치, 내부 코드와 ID는 출처 줄 말고는 답변에 쓰지 않는'
-    '다. 학습자는 자기 점수가 아니라 자기 수준에 맞는 설명을 받아야 한다.\n'
+    '- 정답률·취약도·숙련도 수치, 내부 코드와 ID는 답변에 쓰지 않는다. 학습자는 자기'
+    ' 점수가 아니라 자기 수준에 맞는 설명을 받아야 한다.\n'
     '\n'
     '[하지 않는 일]\n'
     '- 특정 종목·상품의 매수·매도나 시점을 권하지 않고 수익을 보장하지 않는다. 그런'
@@ -123,11 +128,15 @@ class AnswerGenerator:
         self.settings = settings or get_settings()
         self.llm = llm
         self.last_usage: dict | None = None
+        # 마지막 요청의 답변이 잘렸는지. True/False, provider가 종료 사유를
+        # 주지 않았고 글자 수 자르기도 없었으면 None.
+        self.last_output_truncated: bool | None = None
         self.model_id = getattr(llm, "model_id", self.settings.llm_model)
 
     async def generate(self, query: str, context: ContextBundle | str) -> str:
         # 함수 역할: 입력을 처리하고 필요한 결과를 반환합니다.
         self.last_usage = None
+        self.last_output_truncated = None
         if self.llm is None:
             return self._offline_answer(query, context)
 
@@ -145,7 +154,13 @@ class AnswerGenerator:
             answer = getattr(response, "text", str(response)).strip()
             if not answer:
                 raise GenerationError("LLM returned an empty answer")
-            return answer[: self.settings.llm_max_output_tokens * 5]
+            limit = self.settings.llm_max_output_tokens * 5
+            finish_reason = self._extract_finish_reason(response)
+            if len(answer) > limit or finish_reason in _LENGTH_FINISH_REASONS:
+                self.last_output_truncated = True
+            elif finish_reason is not None:
+                self.last_output_truncated = False
+            return answer[:limit]
         except asyncio.TimeoutError as exc:
             raise GenerationTimeoutError("LLM response timed out") from exc
         except GenerationError:
@@ -168,6 +183,27 @@ class AnswerGenerator:
         if isinstance(usage, dict):
             return dict(usage)
         return None
+
+    @staticmethod
+    def _extract_finish_reason(response) -> str | None:
+        """OpenAI 호환 응답의 첫 choice 종료 사유. 없으면 None."""
+        raw = getattr(response, "raw", None)
+        if isinstance(raw, dict):
+            choices = raw.get("choices")
+        else:
+            choices = getattr(raw, "choices", None)
+        if not choices:
+            return None
+        try:
+            first = choices[0]
+        except (IndexError, KeyError, TypeError):
+            return None
+        reason = (
+            first.get("finish_reason")
+            if isinstance(first, dict)
+            else getattr(first, "finish_reason", None)
+        )
+        return str(reason).casefold() if isinstance(reason, str) and reason else None
 
     @staticmethod
     def _prompt(query: str, context: ContextBundle | str) -> str:
