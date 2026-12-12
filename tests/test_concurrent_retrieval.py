@@ -202,18 +202,33 @@ async def test_optional_global_dense_failure_keeps_scoped_results():
     assert retriever.last_trace["global_error"] == "RuntimeError"
 
 
+class _Records(logging.Handler):
+    def __init__(self):
+        super().__init__(logging.WARNING)
+        self.messages: list[str] = []
+
+    def emit(self, record):
+        self.messages.append(record.getMessage())
+
+
 @pytest.mark.asyncio
-async def test_sparse_failure_warns_and_continues_with_dense(caplog):
-    caplog.set_level(logging.WARNING)
-    failing = _retriever(_Tracker(), fail={"sparse_scoped"})
-    documents = await failing.retrieve("q", **SCOPE)
+async def test_sparse_failure_warns_and_continues_with_dense():
+    # 앱 로깅 설정이 전파를 끌 수 있어 caplog 대신 로거에 직접 붙인다.
+    records = _Records()
+    retriever_logger = logging.getLogger("app.rag.retrieval.retriever")
+    retriever_logger.addHandler(records)
+    try:
+        failing = _retriever(_Tracker(), fail={"sparse_scoped"})
+        documents = await failing.retrieve("q", **SCOPE)
+    finally:
+        retriever_logger.removeHandler(records)
     without_sparse = _retriever(_Tracker(), sparse=False)
     expected = await without_sparse.retrieve("q", **SCOPE)
 
     assert _keys(documents) == _keys(expected)
     assert failing.last_trace["sparse_error"] == "RuntimeError"
     assert failing.last_strategy == "HYBRID_EXACT_VECTOR"
-    assert "sparse retrieval unavailable; using dense results" in caplog.text
+    assert records.messages == ["sparse retrieval unavailable; using dense results"]
 
 
 @pytest.mark.asyncio
