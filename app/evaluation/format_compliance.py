@@ -205,11 +205,22 @@ def summarize(
     all_passed = 0
     sentence_counts: list[int] = []
     name_applicable = name_passed = 0
+    hold_reasons: dict[str, int] = {}
+    truncated = 0
     for row in rows:
         total += 1
         if row.get("status") not in _ANSWER_STATUSES or not row.get("answer"):
             errors += 1
             continue
+        # 보류 사유는 결과 행의 grounding 항목에서 센다. 없던 시절의 행은 UNRECORDED.
+        grounding = row.get("grounding")
+        reason = (
+            str(grounding.get("hold_reason"))
+            if isinstance(grounding, Mapping) and grounding.get("hold_reason")
+            else "UNRECORDED"
+        )
+        hold_reasons[reason] = hold_reasons.get(reason, 0) + 1
+        truncated += int(row.get("output_truncated") is True)
         if str(row.get("grounding_status", "")).upper() != "GROUNDED":
             held += 1
             continue
@@ -240,6 +251,8 @@ def summarize(
         "answered_count": answered,
         "hold_count": held,
         "hold_rate": round(held / answered, 4) if answered else None,
+        "hold_reason_counts": dict(sorted(hold_reasons.items())),
+        "output_truncated_count": truncated,
         "delivered_count": delivered,
         "format": {
             name: (round(counts[name] / delivered, 4) if delivered else None)

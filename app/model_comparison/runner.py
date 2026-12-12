@@ -214,6 +214,7 @@ class ModelComparisonRunner:
         # evidence is retrieved, so clear its usage first; otherwise the previous
         # case's tokens and cost would be recorded on this row.
         generator.last_usage = None
+        generator.last_output_truncated = None
         timed = find_timed(generator.llm)
         if timed is not None:
             timed.reset()
@@ -280,6 +281,8 @@ class ModelComparisonRunner:
                 answer=rag_result.answer,
                 rewritten_query=rag_result.rewritten_query,
                 grounding_status="GROUNDED" if rag_result.grounded else "INSUFFICIENT",
+                grounding=rag_result.grounding,
+                output_truncated=generator.last_output_truncated,
                 citations=[
                     {
                         "document_id": item.document_id,
