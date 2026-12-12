@@ -171,10 +171,22 @@ class ComparisonResult:
     # 보류 사유와 인용 건수(tutor_grounding과 같은 항목). 답변·ID 문자열은 없다.
     grounding: dict[str, Any] | None = None
     output_truncated: bool | None = None
+    # Call conditions (schema 2). A latency value is only comparable with values
+    # measured under the same conditions; see docs/model_comparison.md.
+    repetition: int = 1
+    started_at: str | None = None
+    run_location: str | None = None
+    route: str | None = None
+    requested_model_id: str | None = None
+    response_model: str | None = None
+    response_provider: str | None = None
+    first_call_for_model: bool | None = None
+    retry_count: int | None = None
+    streamed: bool | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
-            "schema_version": 1,
+            "schema_version": 2,
             "case_id": self.case_id,
             "model_id": self.model_id,
             "mode": self.mode,
@@ -204,6 +216,18 @@ class ComparisonResult:
             ),
             "model_metadata": self.model_metadata,
             "context_variant": self.context_variant,
+            "conditions": {
+                "repetition": self.repetition,
+                "started_at": self.started_at,
+                "run_location": self.run_location,
+                "route": self.route,
+                "requested_model_id": self.requested_model_id or self.model_id,
+                "response_model": self.response_model,
+                "response_provider": self.response_provider,
+                "first_call_for_model": self.first_call_for_model,
+                "retry_count": self.retry_count,
+                "streamed": self.streamed,
+            },
         }
 
 

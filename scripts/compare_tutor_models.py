@@ -57,6 +57,24 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--max-cases", type=int, default=None)
     parser.add_argument(
+        "--repeat",
+        type=int,
+        default=1,
+        help=(
+            "run every case this many times per model; models are interleaved "
+            "and each repetition is resumed separately (default: 1)"
+        ),
+    )
+    parser.add_argument(
+        "--run-location",
+        default=None,
+        help=(
+            "label for where this run executes, written to every row as given "
+            "(e.g. dev-laptop-seoul, ec2-same-region). Required with --execute; "
+            "never inferred"
+        ),
+    )
+    parser.add_argument(
         "--max-calls",
         type=int,
         default=None,
@@ -120,6 +138,14 @@ async def run(args: argparse.Namespace) -> int:
         raise SystemExit("input JSONL is required unless --init-template is used")
     if args.max_cases is not None and args.max_cases <= 0:
         raise SystemExit("--max-cases must be greater than zero")
+    if args.repeat < 1:
+        raise SystemExit("--repeat must be at least 1")
+    run_location = (args.run_location or "").strip() or None
+    if args.execute and run_location is None:
+        raise SystemExit(
+            "--run-location is required with --execute; give a label for where "
+            "this run executes (it is recorded, not inferred)"
+        )
     if args.max_calls is not None and args.max_calls <= 0:
         raise SystemExit("--max-calls must be greater than zero")
     if args.max_cost_usd <= 0:
@@ -185,7 +211,7 @@ async def run(args: argparse.Namespace) -> int:
         max_cases = 1
     call_limit = args.max_calls
     if call_limit is None:
-        call_limit = len(specs) * (max_cases or len(cases))
+        call_limit = len(specs) * (max_cases or len(cases)) * args.repeat
     budget = ComparisonBudget(
         max_calls=call_limit if args.execute else None,
         max_cost_usd=args.max_cost_usd if args.execute else None,
@@ -202,6 +228,8 @@ async def run(args: argparse.Namespace) -> int:
         resume=not args.no_resume,
         max_cases=max_cases,
         run_label=stage,
+        repetitions=args.repeat,
+        run_location=run_location,
     )
     counts: dict[str, int] = {}
     for result in results:

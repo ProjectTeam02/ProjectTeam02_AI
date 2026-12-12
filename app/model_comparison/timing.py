@@ -26,6 +26,11 @@ class GenerationTiming:
     ttft_ms: int | None = None
     generation_ms: int | None = None
     output_tokens_per_second: float | None = None
+    # Call conditions. None means the call did not happen or the value was not
+    # returned by the provider; nothing here is inferred.
+    streamed: bool | None = None
+    response_model: str | None = None
+    response_provider: str | None = None
 
 
 @dataclass(slots=True)
@@ -43,6 +48,22 @@ def _usage_of(raw: Any) -> Any:
     if usage is None and isinstance(raw, dict):
         usage = raw.get("usage")
     return usage
+
+
+def _text_field(raw: Any, key: str) -> str | None:
+    """A string field of a provider response (dict or SDK object), else None."""
+    if raw is None:
+        return None
+    value = raw.get(key) if isinstance(raw, dict) else getattr(raw, key, None)
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+def response_route(raw: Any) -> tuple[str | None, str | None]:
+    """Model and provider names the response itself reports (OpenRouter adds
+    ``provider``). Missing values stay None."""
+    return _text_field(raw, "model"), _text_field(raw, "provider")
 
 
 def output_tokens(usage: Any) -> int | None:
@@ -93,14 +114,20 @@ class TimedLLM:
         stream = getattr(self.inner, "astream_complete", None)
         if stream is None:
             response = await self.inner.acomplete(prompt)
+            model, provider = response_route(getattr(response, "raw", None))
             self.last_timing = GenerationTiming(
-                generation_ms=_ms(time.perf_counter() - started)
+                generation_ms=_ms(time.perf_counter() - started),
+                streamed=False,
+                response_model=model,
+                response_provider=provider,
             )
             return response
 
         first_chunk_at: float | None = None
         text = ""
         usage_raw: Any = None
+        response_model: str | None = None
+        response_provider: str | None = None
         kwargs = _STREAM_USAGE_KWARGS if _accepts_api_kwargs(self.inner) else {}
         async for chunk in await stream(prompt, **kwargs):
             delta = getattr(chunk, "delta", None) or ""
@@ -110,6 +137,9 @@ class TimedLLM:
             cumulative = getattr(chunk, "text", None)
             text = cumulative if isinstance(cumulative, str) else text + delta
             raw = getattr(chunk, "raw", None)
+            model, provider = response_route(raw)
+            response_model = response_model or model
+            response_provider = response_provider or provider
             if _usage_of(raw) is not None:
                 usage_raw = raw
         finished = time.perf_counter()
@@ -122,6 +152,9 @@ class TimedLLM:
             output_tokens_per_second=tokens_per_second(
                 output_tokens(_usage_of(usage_raw)), ttft_ms, generation_ms
             ),
+            streamed=True,
+            response_model=response_model,
+            response_provider=response_provider,
         )
         return _StreamedResponse(text=text, raw=usage_raw)
 

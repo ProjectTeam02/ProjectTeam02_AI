@@ -30,20 +30,46 @@ def load_cases(path: str | Path) -> list[ComparisonCase]:
     return cases
 
 
+def record_repetition(record: dict) -> int:
+    """Repetition number of a result row. Rows written before schema 2 have no
+    conditions and count as repetition 1."""
+    conditions = record.get("conditions")
+    if isinstance(conditions, dict):
+        value = conditions.get("repetition")
+        if isinstance(value, int) and value >= 1:
+            return value
+    return 1
+
+
 class JsonlResultStore:
-    """Append-only result store that supports safe process restarts."""
+    """Append-only result store that supports safe process restarts.
+
+    Completion is keyed by ``(case_id, model_id, mode, repetition)`` so each
+    repetition of a repeated run is resumed separately.
+    """
 
     COMPLETED_STATUSES = {"ok", "mock", "smoke_ok", "no_evidence"}
 
     def __init__(self, path: str | Path):
         self.path = Path(path)
-        self._records: dict[tuple[str, str, str], dict] = {}
+        self._records: dict[tuple[str, str, str, int], dict] = {}
         if self.path.exists():
             self._load_existing()
 
-    def is_completed(self, case_id: str, model_id: str, mode: str) -> bool:
-        record = self._records.get((case_id, model_id, mode))
+    def is_completed(
+        self, case_id: str, model_id: str, mode: str, repetition: int = 1
+    ) -> bool:
+        record = self._records.get((case_id, model_id, mode, repetition))
         return bool(record and record.get("status") in self.COMPLETED_STATUSES)
+
+    @staticmethod
+    def _key(record: dict) -> tuple[str, str, str, int]:
+        return (
+            record["case_id"],
+            record["model_id"],
+            record["mode"],
+            record_repetition(record),
+        )
 
     def append(self, result: ComparisonResult | dict) -> None:
         record = result.as_dict() if isinstance(result, ComparisonResult) else result
@@ -52,8 +78,7 @@ class JsonlResultStore:
             handle.write(json.dumps(record, ensure_ascii=False, sort_keys=True))
             handle.write("\n")
             handle.flush()
-        key = (record["case_id"], record["model_id"], record["mode"])
-        self._records[key] = record
+        self._records[self._key(record)] = record
 
     def _load_existing(self) -> None:
         with self.path.open(encoding="utf-8") as handle:
@@ -71,8 +96,7 @@ class JsonlResultStore:
                     raise ValueError(
                         f"result JSONL at {self.path}:{line_number} has an invalid row"
                     )
-                key = (record["case_id"], record["model_id"], record["mode"])
-                self._records[key] = record
+                self._records[self._key(record)] = record
 
 
 def write_template(path: str | Path, count: int = 100) -> None:
