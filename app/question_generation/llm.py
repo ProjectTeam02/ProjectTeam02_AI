@@ -27,6 +27,9 @@ class OpenAICompatibleJsonLLM:
 
     It asks the provider for a JSON object but still returns the raw parsed
     object to the application, which performs the authoritative schema checks.
+
+    ``last_usage`` holds the token counts the provider reported for the last
+    call (``None`` when the response had no usage). Nothing is estimated.
     """
 
     def __init__(self, settings: Settings) -> None:
@@ -39,10 +42,12 @@ class OpenAICompatibleJsonLLM:
                 else "https://api.openai.com/v1"
             )
         self.base_url = configured_url.rstrip("/")
+        self.last_usage: dict[str, int | None] | None = None
 
     async def complete_json(
         self, *, system_prompt: str, user_payload: dict[str, Any]
     ) -> dict[str, Any] | str:
+        self.last_usage = None
         if self.settings.llm_provider == "openrouter":
             api_key = self.settings.openrouter_api_key
         elif self.settings.llm_provider == "openai":
@@ -86,6 +91,7 @@ class OpenAICompatibleJsonLLM:
         except (httpx.HTTPError, ValueError) as exc:
             raise LLMRequestError("LLM request failed") from exc
 
+        self.last_usage = provider_usage(body)
         try:
             content = body["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError) as exc:
@@ -95,3 +101,23 @@ class OpenAICompatibleJsonLLM:
         if not isinstance(content, str):
             raise LLMRequestError("LLM content was not JSON text")
         return content
+
+
+def provider_usage(body: Any) -> dict[str, int | None] | None:
+    """Input/output token counts from an OpenAI-compatible response body."""
+    usage = body.get("usage") if isinstance(body, dict) else None
+    if not isinstance(usage, dict):
+        return None
+
+    def count(*keys: str) -> int | None:
+        for key in keys:
+            value = usage.get(key)
+            if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                return value
+        return None
+
+    result = {
+        "input_tokens": count("prompt_tokens", "input_tokens"),
+        "output_tokens": count("completion_tokens", "output_tokens"),
+    }
+    return result if any(value is not None for value in result.values()) else None
