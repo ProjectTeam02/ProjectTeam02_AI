@@ -1,10 +1,13 @@
 # 파일 역할: HTTP API 계층의 의존성 또는 라우터를 정의합니다.
 import logging
 import secrets
-from pathlib import Path
 
 from fastapi import Depends, Header, HTTPException
 
+from app.api.tutor_resources import (
+    TutorResources,
+    get_tutor_resources,
+)
 from app.core.config import Settings, get_settings
 from app.core.exceptions import ConfigurationError
 from app.question_generation.evidence import (
@@ -18,10 +21,7 @@ from app.question_generation.jobs import (
 from app.question_generation.llm import OpenAICompatibleJsonLLM
 from app.question_generation.service import QuestionGenerationService
 from app.rag.generation.answer_generator import AnswerGenerator
-from app.rag.generation.fallback_llm import FallbackLLM
 from app.rag.grounding.citation_validator import CitationValidator
-from app.rag.indexing.llm_factory import LLMFactory
-from app.rag.ingestion.bok_terms_loader import BOKTermCatalog
 from app.rag.memory.concept_graph import ConceptGraphContextBuilder
 from app.rag.memory.context_builder import ContextBuilder
 from app.rag.memory.history_manager import (
@@ -30,7 +30,6 @@ from app.rag.memory.history_manager import (
 )
 from app.rag.pipeline import MultiTurnRAG
 from app.rag.retrieval.llamaindex_retriever import LlamaIndexRetriever
-from app.rag.retrieval.postgres_sparse import PostgresSparseRetriever
 from app.rag.retrieval.query_rewriter import QueryRewriter
 from app.rag.retrieval.reranker import LexicalReranker
 from app.rag.retrieval.retriever import Retriever
@@ -93,12 +92,14 @@ async def require_internal_api(
 
 
 async def get_tutor_service() -> TutorService:
-    # 함수 역할: 입력을 처리하고 필요한 결과를 반환합니다.
+    """요청마다 가벼운 튜터 서비스를 만든다.
+
+    무거운 자원(LLM 클라이언트, 인덱스, 용어 카탈로그, 희소 검색기)은
+    ``tutor_resources``에서 공유하고, 요청별 값을 가진 객체만 새로 만든다.
+    """
     settings_value = get_settings()
-    tutor_settings = settings_value.for_tutor()
     try:
-        primary_llm = LLMFactory(tutor_settings).create()
-        llm = _build_tutor_llm(settings_value, tutor_settings, primary_llm)
+        resources = get_tutor_resources(settings_value)
     except ConfigurationError as exc:
         # Dependency resolution happens before the route handler's try/except.
         # Convert provider configuration failures into the same safe 503 used
@@ -107,15 +108,14 @@ async def get_tutor_service() -> TutorService:
             status_code=503,
             detail="AI provider configuration is unavailable",
         ) from exc
-    bok_catalog = None
-    if (
-        settings_value.bok_hybrid_search_enabled
-        and Path(settings_value.bok_terms_path).is_file()
-    ):
-        bok_catalog = BOKTermCatalog(
-            Path(settings_value.bok_terms_path),
-            settings_value.approved_review_status,
-        )
+    return build_tutor_service(resources)
+
+
+def build_tutor_service(resources: TutorResources) -> TutorService:
+    """공유 자원을 참조하는 요청별 파이프라인을 만든다(외부 호출 없음)."""
+    settings_value = resources.settings
+    tutor_settings = resources.tutor_settings
+    llm = resources.tutor_llm()
     history = HistoryManager(
         _legacy_history_repository,
         max_messages=settings_value.history_max_messages,
@@ -125,15 +125,11 @@ async def get_tutor_service() -> TutorService:
         history_manager=history,
         query_rewriter=QueryRewriter(llm, tutor_settings.llm_timeout_seconds),
         retriever=Retriever(
-            LlamaIndexRetriever(settings=settings_value),
+            LlamaIndexRetriever(resources.index_manager, settings=settings_value),
             settings_value.retrieval_top_k,
-            exact_matcher=bok_catalog,
+            exact_matcher=resources.bok_catalog,
             related_term_top_k=settings_value.related_term_top_k,
-            sparse_backend=(
-                PostgresSparseRetriever(settings_value)
-                if settings_value.sparse_retrieval_enabled
-                else None
-            ),
+            sparse_backend=resources.sparse_backend,
             reranker=(LexicalReranker() if settings_value.reranking_enabled else None),
             fusion_k=settings_value.retrieval_fusion_k,
         ),
@@ -166,51 +162,6 @@ def get_question_generation_service() -> QuestionGenerationService:
         ),
         existing_question_provider=JsonlExistingQuestionProvider(
             current_settings.question_existing_path
-        ),
-    )
-
-
-def _build_tutor_llm(settings_value: Settings, tutor_settings: Settings, primary_llm):
-    """Add an opt-in fallback while keeping the primary model authoritative."""
-
-    fallback_model = settings_value.tutor_fallback_llm_model
-    if (
-        not settings_value.tutor_fallback_enabled
-        or primary_llm is None
-        or not fallback_model
-        or fallback_model == tutor_settings.llm_model
-    ):
-        return primary_llm
-    fallback_settings = tutor_settings.model_copy(
-        update={
-            "llm_provider": (
-                settings_value.tutor_fallback_llm_provider
-                or tutor_settings.llm_provider
-            ),
-            "llm_model": fallback_model,
-        }
-    )
-    try:
-        fallback_llm = LLMFactory(fallback_settings).create()
-    except ConfigurationError as exc:
-        logger.warning(
-            "tutor_fallback_unavailable",
-            extra={
-                "fallback_model_id": fallback_settings.llm_model,
-                "error_type": type(exc).__name__,
-            },
-        )
-        return primary_llm
-    if fallback_llm is None:
-        return primary_llm
-    return FallbackLLM(
-        primary_llm,
-        fallback_llm,
-        primary_model_id=tutor_settings.llm_model,
-        fallback_model_id=fallback_settings.llm_model,
-        attempt_timeout_seconds=min(
-            tutor_settings.llm_timeout_seconds,
-            tutor_settings.internal_request_timeout_seconds / 2,
         ),
     )
 

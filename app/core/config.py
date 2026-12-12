@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     tutor_fallback_enabled: bool = True
     tutor_fallback_llm_provider: str | None = None
     tutor_fallback_llm_model: str | None = None
+    # 시작 시 예열에서 임베딩 API를 한 번 불러 외부 연결까지 열지 여부. 기본은 꺼짐
+    # (DB 연결 풀·인덱스 객체·용어 카탈로그 예열은 외부 호출 없이 항상 한다).
+    tutor_warmup_external: bool = False
     question_generation_llm_provider: str | None = None
     question_generation_llm_model: str | None = None
     embedding_provider: str = "openrouter"
@@ -39,6 +42,10 @@ class Settings(BaseSettings):
     internal_request_timeout_seconds: float = 45.0
     llm_max_output_tokens: int = 700
     embedding_dimension: int = 1536
+    # 질의 임베딩 프로세스 내 캐시의 항목 수 상한. 0이면 끈다.
+    query_embedding_cache_max_entries: int = Field(default=256, ge=0)
+    # 용어 검색(BOK 용어·관련 용어)의 용어 임베딩 캐시 항목 수 상한. 0이면 끈다.
+    term_embedding_cache_max_entries: int = Field(default=1024, ge=0)
     retrieval_top_k: int = 5
     retrieval_min_score: float = Field(default=0.3, ge=-1.0, le=1.0)
     context_max_tokens: int = 3000
