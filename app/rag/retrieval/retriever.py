@@ -1,6 +1,7 @@
 # 파일 역할: LlamaIndex 기반 RAG 검색·생성·메모리·인덱싱 기능을 제공합니다.
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from dataclasses import replace
@@ -153,74 +154,51 @@ class Retriever:
             return []
         self.last_limit = limit
         self.last_trace = {"query": query, "limit": limit}
-        try:
-            semantic, semantic_global_error = await self._retrieve_with_scope(
-                self.backend,
-                query,
-                limit,
-                concept_id,
-                stage_id,
-                concept_codes,
-                document_ids,
-            )
-        except RetrievalError:
-            raise
-        except Exception as exc:
-            raise RetrievalError("retrieval failed") from exc
+        scope = (concept_id, stage_id, concept_codes, document_ids)
+        exact_retrieve = getattr(self.backend, "retrieve_exact", None)
+        terms = (
+            self.exact_matcher.match(query)
+            if self.exact_matcher is not None and exact_retrieve is not None
+            else []
+        )
+        # 밀집·희소·용어 검색을 동시에 실행한다. 결과와 오류는 예전 순서
+        # (밀집 → 희소 → 용어)대로 판정해 오류의 뜻과 병합 입력 순서를 그대로 둔다.
+        dense_outcome, sparse_outcome, exact_outcome = await asyncio.gather(
+            self._retrieve_with_scope(self.backend, query, limit, *scope),
+            (
+                self._retrieve_with_scope(self.sparse_backend, query, limit, *scope)
+                if self.sparse_backend is not None
+                else _none()
+            ),
+            (
+                self._retrieve_exact_scoped(exact_retrieve, terms, limit, *scope)
+                if terms
+                else _none()
+            ),
+            return_exceptions=True,
+        )
+        if isinstance(dense_outcome, BaseException):
+            if isinstance(dense_outcome, RetrievalError):
+                raise dense_outcome
+            if not isinstance(dense_outcome, Exception):
+                raise dense_outcome
+            raise RetrievalError("retrieval failed") from dense_outcome
+        semantic, semantic_global_error = dense_outcome
         sparse: list[RetrievedDocument] = []
         sparse_error: str | None = None
         sparse_global_error: str | None = None
-        if self.sparse_backend is not None:
-            try:
-                sparse, sparse_global_error = await self._retrieve_with_scope(
-                    self.sparse_backend,
-                    query,
-                    limit,
-                    concept_id,
-                    stage_id,
-                    concept_codes,
-                    document_ids,
-                )
-            except Exception as exc:
-                # Sparse retrieval is an optimization over the existing dense
-                # path. A temporary FTS/index issue must not cause an outage.
-                sparse_error = type(exc).__name__
-                logger.warning("sparse retrieval unavailable; using dense results")
-
-        exact_retrieve = getattr(self.backend, "retrieve_exact", None)
-        exact: list[RetrievedDocument] = []
-        if self.exact_matcher is not None and exact_retrieve is not None:
-            terms = self.exact_matcher.match(query)
-            exact = (
-                await self._retrieve_exact(
-                    exact_retrieve,
-                    terms,
-                    limit,
-                    concept_id,
-                    stage_id,
-                    concept_codes,
-                    document_ids,
-                )
-                if terms
-                else []
-            )
-            if concept_id or stage_id or concept_codes:
-                try:
-                    exact = self._merge(
-                        exact,
-                        await self._retrieve_exact(
-                            exact_retrieve,
-                            terms,
-                            limit,
-                            None,
-                            None,
-                            None,
-                            document_ids,
-                        ),
-                        limit,
-                    )
-                except Exception as exc:
-                    self.last_trace["exact_global_error"] = type(exc).__name__
+        if isinstance(sparse_outcome, BaseException):
+            if not isinstance(sparse_outcome, Exception):
+                raise sparse_outcome
+            # Sparse retrieval is an optimization over the existing dense
+            # path. A temporary FTS/index issue must not cause an outage.
+            sparse_error = type(sparse_outcome).__name__
+            logger.warning("sparse retrieval unavailable; using dense results")
+        elif sparse_outcome is not None:
+            sparse, sparse_global_error = sparse_outcome
+        if isinstance(exact_outcome, BaseException):
+            raise exact_outcome
+        exact: list[RetrievedDocument] = exact_outcome or []
 
         if sparse:
             result = self._rrf_merge(
@@ -251,6 +229,44 @@ class Retriever:
         )
         return self._approved_unique(result)[:limit]
 
+    async def _retrieve_exact_scoped(
+        self,
+        exact_retrieve,
+        terms: list[str],
+        limit: int,
+        concept_id: str | None,
+        stage_id: str | None,
+        concept_codes: list[str] | None,
+        document_ids: list[str] | None,
+    ) -> list[RetrievedDocument]:
+        """범위 용어 검색과(범위가 있으면) 전역 용어 검색을 동시에 실행한다."""
+        scoped_call = self._retrieve_exact(
+            exact_retrieve,
+            terms,
+            limit,
+            concept_id,
+            stage_id,
+            concept_codes,
+            document_ids,
+        )
+        if not (concept_id or stage_id or concept_codes):
+            return await scoped_call
+        exact, global_outcome = await asyncio.gather(
+            scoped_call,
+            self._retrieve_exact(
+                exact_retrieve, terms, limit, None, None, None, document_ids
+            ),
+            return_exceptions=True,
+        )
+        if isinstance(exact, BaseException):
+            raise exact
+        if isinstance(global_outcome, BaseException):
+            if not isinstance(global_outcome, Exception):
+                raise global_outcome
+            self.last_trace["exact_global_error"] = type(global_outcome).__name__
+            return exact
+        return self._merge(exact, global_outcome, limit)
+
     async def _retrieve_with_scope(
         self,
         backend,
@@ -261,42 +277,47 @@ class Retriever:
         concept_codes: list[str] | None,
         document_ids: list[str] | None,
     ) -> tuple[list[RetrievedDocument], str | None]:
-        scoped = self._approved_unique(
-            await self._backend_retrieve(
-                backend,
-                query,
-                limit,
-                concept_id,
-                stage_id,
-                concept_codes,
-                document_ids,
-            )
+        scoped_call = self._backend_retrieve(
+            backend,
+            query,
+            limit,
+            concept_id,
+            stage_id,
+            concept_codes,
+            document_ids,
         )
         if not (concept_id or stage_id or concept_codes):
-            return scoped[:limit], None
+            return self._approved_unique(await scoped_call)[:limit], None
 
-        try:
-            global_candidates = self._approved_unique(
-                await self._backend_retrieve(
-                    backend,
-                    query,
-                    max(limit, min(50, limit * 3)),
-                    None,
-                    None,
-                    None,
-                    document_ids,
-                )
-            )
-            global_documents = [
-                document
-                for document in global_candidates
-                if (document.knowledge_scope or "").casefold() == "global"
-            ]
-            return self._merge(scoped, global_documents, limit), None
-        except Exception as exc:
+        # 범위 검색과 전역 보충 검색을 동시에 실행한다.
+        scoped_outcome, global_outcome = await asyncio.gather(
+            scoped_call,
+            self._backend_retrieve(
+                backend,
+                query,
+                max(limit, min(50, limit * 3)),
+                None,
+                None,
+                None,
+                document_ids,
+            ),
+            return_exceptions=True,
+        )
+        if isinstance(scoped_outcome, BaseException):
+            raise scoped_outcome
+        scoped = self._approved_unique(scoped_outcome)
+        if isinstance(global_outcome, BaseException):
+            if not isinstance(global_outcome, Exception):
+                raise global_outcome
             # Scoped evidence remains usable when optional global fallback is
             # unavailable. The trace contains only the safe exception type.
-            return scoped[:limit], type(exc).__name__
+            return scoped[:limit], type(global_outcome).__name__
+        global_documents = [
+            document
+            for document in self._approved_unique(global_outcome)
+            if (document.knowledge_scope or "").casefold() == "global"
+        ]
+        return self._merge(scoped, global_documents, limit), None
 
     @staticmethod
     async def _backend_retrieve(
@@ -492,3 +513,7 @@ def _surface_match(left: str, right: str) -> bool:
         return False
     shorter, longer = sorted((left, right), key=len)
     return len(shorter) >= 2 and longer.startswith(shorter)
+
+
+async def _none():
+    return None

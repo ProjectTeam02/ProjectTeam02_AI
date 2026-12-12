@@ -42,8 +42,9 @@ class LlamaIndexRetriever:
             llama_retriever = index.as_retriever(
                 similarity_top_k=top_k, filters=MetadataFilters(filters=filters)
             )
-            nodes = await llama_retriever.aretrieve(query)
-            if concept_id or stage_id or concept_codes:
+            if not (concept_id or stage_id or concept_codes):
+                nodes = await llama_retriever.aretrieve(query)
+            else:
                 from llama_index.core.vector_stores import MetadataFilter
 
                 # Global Knowledge is a fallback/reference corpus. It is not
@@ -56,7 +57,17 @@ class LlamaIndexRetriever:
                     similarity_top_k=top_k,
                     filters=MetadataFilters(filters=global_filters),
                 )
-                global_nodes = await global_retriever.aretrieve(query)
+                # 범위 검색과 전역 검색을 동시에 실행한다(같은 질의 임베딩은
+                # 캐시가 한 번만 부른다). 병합 순서는 예전과 같다.
+                nodes, global_nodes = await asyncio.gather(
+                    llama_retriever.aretrieve(query),
+                    global_retriever.aretrieve(query),
+                    return_exceptions=True,
+                )
+                # 예전처럼 어느 쪽이 실패해도 밀집 검색 실패로 올린다(범위 쪽 우선).
+                for outcome in (nodes, global_nodes):
+                    if isinstance(outcome, BaseException):
+                        raise outcome
                 seen = {self._node_key(item) for item in nodes}
                 nodes.extend(
                     item for item in global_nodes if self._node_key(item) not in seen
