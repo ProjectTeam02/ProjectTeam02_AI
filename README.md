@@ -49,8 +49,11 @@ EMBEDDING_PROVIDER=openrouter
 INTERNAL_API_TOKEN=change-me
 ```
 
-로그 수준은 `LOG_LEVEL`(기본 `INFO`)로 정합니다. `INFO`에서 튜터 지연 로그(`tutor_latency`)가
-출력되며, 모르는 값은 `INFO`로 처리합니다. 전체 설정 목록은 `.env.example`에 있습니다.
+로그 수준은 `LOG_LEVEL`(기본 `INFO`)로 정합니다. `INFO`에서 튜터 지연 로그(`tutor_latency`)와
+인용 검증 로그(`tutor_grounding`)가 요청마다 한 줄씩 출력되며, 모르는 값은 `INFO`로 처리합니다.
+`tutor_grounding`에는 보류 사유(`hold_reason`)와 인용 건수, 근거 문서 수, 답변 잘림 여부만
+남고 질문·답변 원문은 남지 않습니다. 항목과 사유 값은 `docs/rag_pipeline.md` 6절에 있습니다.
+전체 설정 목록은 `.env.example`에 있습니다.
 
 Docker로 PostgreSQL을 실행할 때 호스트 포트는 `5433`입니다.
 

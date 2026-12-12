@@ -168,6 +168,9 @@ class ComparisonResult:
     ttft_ms: int | None = None
     generation_ms: int | None = None
     output_tokens_per_second: float | None = None
+    # 보류 사유와 인용 건수(tutor_grounding과 같은 항목). 답변·ID 문자열은 없다.
+    grounding: dict[str, Any] | None = None
+    output_truncated: bool | None = None
     # Call conditions (schema 2). A latency value is only comparable with values
     # measured under the same conditions; see docs/model_comparison.md.
     repetition: int = 1
@@ -197,6 +200,8 @@ class ComparisonResult:
             "answer": self.answer,
             "rewritten_query": self.rewritten_query,
             "grounding_status": self.grounding_status,
+            "grounding": self.grounding,
+            "output_truncated": self.output_truncated,
             "citations": self.citations,
             "usage": self.usage,
             "estimated_cost_usd": self.estimated_cost_usd,

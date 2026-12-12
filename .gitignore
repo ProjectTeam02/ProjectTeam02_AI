@@ -42,3 +42,7 @@ data/labeled/precision/ai_label_proposals.jsonl
 data/labeled/precision/ai_label_review_queue.csv
 # 실행 중간 확인용 전체 데이터셋 출력은 canonical reports/pipeline만 사용합니다.
 /reports/pipeline_full/
+# 모델 비교 실행의 행 단위 결과와 OpenRouter 카탈로그 스냅샷은 로컬에서만 보관합니다
+# (카탈로그는 b9e0ec9에서 추적 해제). 이미 추적 중인 openrouter_smoke.json은 영향 없음.
+reports/model_comparison/*.jsonl
+reports/model_comparison/openrouter_catalog.json

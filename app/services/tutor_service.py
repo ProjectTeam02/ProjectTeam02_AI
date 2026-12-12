@@ -113,6 +113,9 @@ class TutorService:
 
         query_rewriter = self.pipeline.query_rewriter
         query_rewriter.last_usage = None
+        # 생성 단계를 건너뛴 요청(검색 차단·근거 0건)에 지난 요청 값이 남지 않게 한다.
+        if hasattr(generator, "last_output_truncated"):
+            generator.last_output_truncated = None
         started = time.perf_counter()
         try:
             result = await asyncio.wait_for(
@@ -184,6 +187,18 @@ class TutorService:
                 "failure_code": None,
             },
         )
+        grounding_status = (
+            GroundingStatus.GROUNDED
+            if result.grounded
+            else GroundingStatus.INSUFFICIENT
+        )
+        self._log_grounding(
+            request_id=str(request.request_id),
+            grounding_status=grounding_status.value,
+            grounding=result.grounding,
+            output_truncated=getattr(generator, "last_output_truncated", None),
+            model_id=getattr(generator, "model_id", settings.llm_model),
+        )
         usage = self._usage(
             result=result,
             latency_ms=latency_ms,
@@ -197,11 +212,7 @@ class TutorService:
             requestId=request.request_id,
             answer=result.answer,
             rewrittenQuery=result.rewritten_query,
-            groundingStatus=(
-                GroundingStatus.GROUNDED
-                if result.grounded
-                else GroundingStatus.INSUFFICIENT
-            ),
+            groundingStatus=grounding_status,
             historyFromSeq=result.history_from_seq,
             sources=self._internal_sources(request, result.citations),
             usage=usage,
@@ -270,6 +281,35 @@ class TutorService:
             payload["failure_code"] = failure_code
         logger.info(
             "tutor_latency %s",
+            json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+        )
+
+    @staticmethod
+    def _log_grounding(
+        *,
+        request_id: str,
+        grounding_status: str,
+        grounding: dict[str, object] | None,
+        output_truncated: bool | None,
+        model_id: str | None,
+    ) -> None:
+        """Emit one safe grounding record: reason codes and counts only.
+
+        Question, answer, history, and the ID strings a model wrote are never
+        included. ``tutor_latency`` keeps its own fields unchanged.
+        """
+
+        payload: dict[str, object] = {
+            "event": "tutor_grounding",
+            "request_id": request_id,
+            "grounding_status": grounding_status,
+        }
+        payload.update(grounding or {})
+        payload["output_truncated"] = output_truncated
+        payload["prompt_version"] = TUTOR_PROMPT_VERSION
+        payload["model_id"] = model_id
+        logger.info(
+            "tutor_grounding %s",
             json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
         )
 

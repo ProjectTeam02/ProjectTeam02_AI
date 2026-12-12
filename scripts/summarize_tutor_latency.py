@@ -4,12 +4,20 @@ The input may contain Backend JSON lines or AI lines with a ``tutor_latency``
 JSON payload. It never needs request content and prints only aggregate timing
 and failure data. Use a copied staging log, not a production log containing
 unreviewed sensitive data.
+
+Each metric reports sample count, median, p95 (nearest-rank: the
+``ceil(0.95 * n)``-th smallest value), minimum and maximum. The log records
+carry no model or location fields, so one summary covers one log source;
+``--label`` records where the log came from, as given. ``--min-samples`` marks
+metrics with fewer samples; it has no default.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
+import statistics
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -29,11 +37,16 @@ METRICS = (
 
 
 def _percentile(values: list[float], percentile: float) -> float | None:
+    """Nearest-rank percentile: the ceil(p * n)-th smallest value."""
     if not values:
         return None
     ordered = sorted(values)
-    index = max(0, min(len(ordered) - 1, round((len(ordered) - 1) * percentile)))
-    return round(ordered[index], 3)
+    index = max(0, math.ceil(percentile * len(ordered)) - 1)
+    return round(ordered[min(index, len(ordered) - 1)], 3)
+
+
+def _median(values: list[float]) -> float | None:
+    return round(statistics.median(values), 3) if values else None
 
 
 def parse_latency_lines(lines: Iterable[str]) -> list[dict[str, Any]]:
@@ -80,7 +93,12 @@ def _merge_request_records(records: Iterable[dict[str, Any]]) -> list[dict[str, 
     return [*merged.values(), *anonymous]
 
 
-def summarize(records: Iterable[dict[str, Any]]) -> dict[str, Any]:
+def summarize(
+    records: Iterable[dict[str, Any]],
+    *,
+    min_samples: int | None = None,
+    label: str | None = None,
+) -> dict[str, Any]:
     rows = _merge_request_records(records)
     grouped: dict[str, list[float]] = defaultdict(list)
     stage_failures: dict[str, int] = defaultdict(int)
@@ -97,6 +115,9 @@ def summarize(records: Iterable[dict[str, Any]]) -> dict[str, Any]:
                     stage_failures[metric] += 1
     failed = sum(row.get("status") != "completed" for row in rows)
     summary: dict[str, Any] = {
+        "source_label": label,
+        "percentile_method": "nearest-rank (p50 is the median)",
+        "min_samples": min_samples,
         "request_count": len(rows),
         "failure_count": failed,
         "failure_rate": round(failed / len(rows), 4) if rows else None,
@@ -106,8 +127,13 @@ def summarize(records: Iterable[dict[str, Any]]) -> dict[str, Any]:
         values = grouped[metric]
         summary["metrics"][metric] = {
             "sample_count": len(values),
-            "p50_ms": _percentile(values, 0.50),
+            "p50_ms": _median(values),
             "p95_ms": _percentile(values, 0.95),
+            "min_ms": round(min(values), 3) if values else None,
+            "max_ms": round(max(values), 3) if values else None,
+            "insufficient_samples": (
+                len(values) < min_samples if min_samples is not None else None
+            ),
             "failure_rate": (
                 round(stage_failures[metric] / stage_observations[metric], 4)
                 if stage_observations[metric]
@@ -120,7 +146,20 @@ def summarize(records: Iterable[dict[str, Any]]) -> dict[str, Any]:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("log", nargs="?", type=Path)
+    parser.add_argument(
+        "--label",
+        default=None,
+        help="where the log came from (e.g. prod-ec2 2026-12-10~12), recorded as given",
+    )
+    parser.add_argument(
+        "--min-samples",
+        type=int,
+        default=None,
+        help="mark metrics with fewer samples as insufficient (no default)",
+    )
     args = parser.parse_args()
+    if args.min_samples is not None and args.min_samples < 1:
+        raise SystemExit("--min-samples must be at least 1")
     lines = (
         args.log.read_text(encoding="utf-8").splitlines()
         if args.log
@@ -128,7 +167,13 @@ def main() -> int:
     )
     print(
         json.dumps(
-            summarize(parse_latency_lines(lines)), ensure_ascii=False, indent=2
+            summarize(
+                parse_latency_lines(lines),
+                min_samples=args.min_samples,
+                label=args.label,
+            ),
+            ensure_ascii=False,
+            indent=2,
         )
     )
     return 0
