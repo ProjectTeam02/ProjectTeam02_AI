@@ -55,6 +55,12 @@ INTERNAL_API_TOKEN=change-me
 남고 질문·답변 원문은 남지 않습니다. 항목과 사유 값은 `docs/rag_pipeline.md` 6절에 있습니다.
 전체 설정 목록은 `.env.example`에 있습니다.
 
+서버는 시작할 때 튜터가 함께 쓰는 자원(LLM 클라이언트, 벡터 인덱스와 임베딩 모델, 용어 카탈로그,
+희소 검색기)을 한 번 만들고, DB 연결 풀을 열어 둡니다(`tutor_warmup` 로그 한 줄에 단계별 상태와
+시간만 남습니다). 이 예열은 외부 API를 부르지 않고 테이블도 만들지 않으며, 실패해도 서버는 뜨고
+첫 요청에서 다시 시도합니다. `TUTOR_WARMUP_EXTERNAL=true`로 켜면 고정 문자열로 임베딩 API를
+한 번 불러 외부 연결까지 미리 엽니다(기본값 `false`, 시작마다 임베딩 호출 1회).
+
 Docker로 PostgreSQL을 실행할 때 호스트 포트는 `5433`입니다.
 
 **DB 구조의 기준은 백엔드 레포(ProjectTeam02_Back) `database/` 폴더입니다.**

@@ -24,6 +24,13 @@ class IndexManager:
             self.settings
         )
         self._indexes = {}
+        self._embed_model = None
+
+    def embed_model(self):
+        """이 관리자가 만드는 모든 인덱스가 함께 쓰는 임베딩 모델(한 번만 생성)."""
+        if self._embed_model is None:
+            self._embed_model = self.embedding_factory.create()
+        return self._embed_model
 
     def get_or_create(self, collection: str | None = None):
         # 함수 역할: 입력을 처리하고 필요한 결과를 반환합니다.
@@ -33,6 +40,14 @@ class IndexManager:
 
             vector_store = self.vector_store_factory.create(collection)
             self._indexes[collection] = VectorStoreIndex.from_vector_store(
-                vector_store, embed_model=self.embedding_factory.create()
+                vector_store, embed_model=self.embed_model()
             )
         return self._indexes[collection]
+
+    async def aclose(self) -> None:
+        """만든 벡터 저장소의 연결 풀을 닫는다."""
+        indexes, self._indexes = self._indexes, {}
+        for index in indexes.values():
+            close = getattr(getattr(index, "vector_store", None), "close", None)
+            if close is not None:
+                await close()

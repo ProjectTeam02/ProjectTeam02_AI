@@ -12,6 +12,8 @@
 - 희소 검색(PostgreSQL FTS): 임베딩 없이 DB 조회 수만 센다.
 - LLM: ``acomplete`` 호출 수를 센다.
 
+서비스는 운영 의존성 주입과 같은 ``build_tutor_service``로 만든다.
+
 ``BASELINE``은 지금 코드의 값이다. 호출 수를 줄이는 변경은 이 표의 호출 수만
 바꾸고, 반환 문서와 순서(``documents``)는 그대로 두어야 한다.
 """
@@ -28,15 +30,11 @@ import pytest
 from llama_index.core.schema import NodeWithScore, TextNode
 from llama_index.core.vector_stores import FilterOperator
 
+from app.api.dependencies import build_tutor_service
+from app.api.tutor_resources import TutorResources
 from app.core.config import get_settings
-from app.rag.generation.answer_generator import AnswerGenerator
 from app.rag.ingestion.bok_terms_loader import BOKTermCatalog
-from app.rag.memory.context_builder import ContextBuilder
-from app.rag.memory.history_manager import HistoryManager
-from app.rag.pipeline import MultiTurnRAG
 from app.rag.retrieval.llamaindex_retriever import LlamaIndexRetriever
-from app.rag.retrieval.query_rewriter import QueryRewriter
-from app.rag.retrieval.retriever import Retriever
 from app.rag.retrieval.types import RetrievedDocument
 from app.schemas.tutor import InternalTutorRequest
 from app.services.tutor_service import TutorService
@@ -287,14 +285,16 @@ class CountingLLM:
         return SimpleNamespace(text=text, raw=None)
 
 
-class _CapturingContextBuilder(ContextBuilder):
-    def __init__(self):
-        super().__init__(get_settings().context_max_tokens)
+class _CapturingContextBuilder:
+    """운영 ContextBuilder를 그대로 쓰고, 생성에 넘어간 문서만 기록한다."""
+
+    def __init__(self, inner):
+        self.inner = inner
         self.documents: list[RetrievedDocument] | None = None
 
     def build(self, *args, **kwargs):
         self.documents = list(kwargs.get("retrieved_context") or [])
-        return super().build(*args, **kwargs)
+        return self.inner.build(*args, **kwargs)
 
 
 @dataclass
@@ -305,35 +305,56 @@ class Harness:
     sparse: CountingSparse
     llm: CountingLLM
     context: _CapturingContextBuilder
+    resources: TutorResources
 
 
-def _harness(tmp_path, top_k: int | None = None) -> Harness:
+def _catalog(tmp_path) -> BOKTermCatalog:
     catalog_path = tmp_path / "terms.jsonl"
     catalog_path.write_text(
         "\n".join(json.dumps(row, ensure_ascii=False) for row in CATALOG_ROWS),
         encoding="utf-8",
     )
-    embedding = CountingEmbedding()
-    index = FakeVectorIndex(embedding)
-    sparse = CountingSparse(index)
-    llm = CountingLLM()
+    return BOKTermCatalog(catalog_path, APPROVED)
+
+
+def _resources(tmp_path, top_k: int | None = None, llm=None) -> TutorResources:
+    """운영 DI(build_tutor_service)에 넣을 공유 자원. 바깥 경계만 가짜다."""
     settings = get_settings()
-    context = _CapturingContextBuilder()
-    pipeline = MultiTurnRAG(
-        history_manager=HistoryManager(),
-        query_rewriter=QueryRewriter(llm, settings.llm_timeout_seconds),
-        retriever=Retriever(
-            LlamaIndexRetriever(FakeIndexManager(index), settings=settings),
-            top_k or settings.retrieval_top_k,
-            exact_matcher=BOKTermCatalog(catalog_path, APPROVED),
-            related_term_top_k=settings.related_term_top_k,
-            sparse_backend=sparse,
-            fusion_k=settings.retrieval_fusion_k,
-        ),
-        context_builder=context,
-        answer_generator=AnswerGenerator(llm, settings),
+    if top_k is not None:
+        settings = settings.model_copy(update={"retrieval_top_k": top_k})
+    index = FakeVectorIndex(CountingEmbedding())
+    return TutorResources(
+        settings=settings,
+        tutor_settings=settings,
+        primary_llm=llm or CountingLLM(),
+        index_manager=FakeIndexManager(index),
+        bok_catalog=_catalog(tmp_path),
+        sparse_backend=CountingSparse(index),
     )
-    return Harness(TutorService(pipeline), embedding, index, sparse, llm, context)
+
+
+def _service(
+    resources: TutorResources,
+) -> tuple[TutorService, _CapturingContextBuilder]:
+    service = build_tutor_service(resources)
+    context = _CapturingContextBuilder(service.pipeline.context_builder)
+    service.pipeline.context_builder = context
+    return service, context
+
+
+def _harness(tmp_path, top_k: int | None = None) -> Harness:
+    resources = _resources(tmp_path, top_k)
+    service, context = _service(resources)
+    index = resources.index_manager.index
+    return Harness(
+        service,
+        index.embed_model,
+        index,
+        resources.sparse_backend,
+        resources.primary_llm,
+        context,
+        resources,
+    )
 
 
 FOLLOW_UP_HISTORY = [

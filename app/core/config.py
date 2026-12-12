@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     tutor_fallback_enabled: bool = True
     tutor_fallback_llm_provider: str | None = None
     tutor_fallback_llm_model: str | None = None
+    # 시작 시 예열에서 임베딩 API를 한 번 불러 외부 연결까지 열지 여부. 기본은 꺼짐
+    # (DB 연결 풀·인덱스 객체·용어 카탈로그 예열은 외부 호출 없이 항상 한다).
+    tutor_warmup_external: bool = False
     question_generation_llm_provider: str | None = None
     question_generation_llm_model: str | None = None
     embedding_provider: str = "openrouter"
