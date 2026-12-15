@@ -443,7 +443,7 @@ class ModelComparisonRunner:
         llm = LLMFactory(settings).create(supported_parameters)
         # The client retries on its own by default. Those requests would bypass
         # --max-calls and retry_count and add their wait to the measured time,
-        # so only _BudgetedLLM retries here. LLMFactory itself is unchanged.
+        # so every retry must go through _BudgetedLLM. LLMFactory is unchanged.
         llm.max_retries = 0
         return llm
 
