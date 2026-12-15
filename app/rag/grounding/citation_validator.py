@@ -10,6 +10,7 @@ from app.rag.grounding.citation_markers import (
     parse_citations,
     strip_citation_markers,
 )
+from app.rag.grounding.opportunity_cost import contradicts_opportunity_cost
 from app.rag.retrieval.types import RetrievedDocument
 
 # 보류 사유 코드. 로그(tutor_grounding)에만 남고 응답 스키마에는 나가지 않는다.
@@ -19,6 +20,7 @@ HOLD_CITATION_UNREADABLE = "CITATION_UNREADABLE"
 HOLD_CITATION_UNKNOWN_ID = "CITATION_UNKNOWN_ID"
 HOLD_CITATION_NOT_APPROVED = "CITATION_NOT_APPROVED"
 HOLD_OVERLAP_INSUFFICIENT = "OVERLAP_INSUFFICIENT"
+HOLD_OPPORTUNITY_COST_CONFLICT = "OPPORTUNITY_COST_CONFLICT"
 HOLD_NONE = "NONE"
 # 검증보다 앞에서 파이프라인이 정하는 사유.
 HOLD_RETRIEVAL_BLOCKED = "RETRIEVAL_BLOCKED"
@@ -154,6 +156,10 @@ class CitationValidator:
             )
         grounded = self._has_claim_overlap(checked_answer, approved)
         reason = HOLD_NONE if grounded else HOLD_OVERLAP_INSUFFICIENT
+        # 뒤의 올바른 예문 때문에 앞 문장의 반대 주장이 겹침 검사를 통과할 수 있다.
+        if grounded and contradicts_opportunity_cost(checked_answer, approved):
+            grounded = False
+            reason = HOLD_OPPORTUNITY_COST_CONFLICT
         return CitationValidationResult(
             True,
             grounded,

@@ -6,10 +6,11 @@ import logging
 
 from app.core.config import Settings, get_settings
 from app.core.exceptions import GenerationError, GenerationTimeoutError
+from app.rag.grounding.opportunity_cost import has_forgone_alternative
 from app.rag.memory.context_builder import ContextBundle
 
 logger = logging.getLogger(__name__)
-TUTOR_PROMPT_VERSION = "tutor-v3.2-citation-label"
+TUTOR_PROMPT_VERSION = "tutor-v3.3-definition-consistency"
 # provider가 출력 상한에 닿아 멈췄을 때 돌려주는 종료 사유 값.
 _LENGTH_FINISH_REASONS = frozenset({"length", "max_tokens"})
 
@@ -38,6 +39,8 @@ TUTOR_PROMPT_RULES = (
     '식으로 채우지 않는다.\n'
     '- 핵심 정의와 핵심 문장은 학습자료의 용어와 표현을 살려서 쓴다. 쉬운 말로 풀 '
     '때도 학습자료의 용어를 먼저 말하고 그다음에 풀이한다.\n'
+    '- 답하기 전에 첫 문장, 풀이, 예시의 결론을 학습자료의 정의와 대조한다. '
+    '비교 대상이나 부정 표현이 뒤바뀌면 그 문장을 고친다.\n'
     '- 질문의 일부만 학습자료로 답할 수 있으면 그 부분만 답하고, 나머지는 "이 부분'
     '은 지금 학습자료에서 확인되지 않아요"라고 구분해서 말한다.\n'
     '- 근거를 말할 때는 그 자료의 발행처와 제목을 본문에서 한 번 이름으로 짚는다. '
@@ -118,6 +121,14 @@ TUTOR_PROMPT_RULES = (
     '해요체로 쓴다. 전문 용어는 처음 나올 때 학습자료의 용어를 쓰고 바로 쉬운 말로 '
     '풀어 준다. 학습자를 평가하는 말과 과한 칭찬은 쓰지 않는다. 마크다운 기호(#, *,'
     ' |)와 표는 쓰지 않고 줄바꿈으로만 구분한다. 비교도 한 줄씩 나란히 쓴다.\n'
+)
+
+
+# 다른 주제의 답변에 기회비용 예시를 유도하지 않도록 관련 근거가 있을 때만 덧붙인다.
+_OPPORTUNITY_COST_CHECK = (
+    "기회비용을 설명할 때 자료에서 하나만 선택할 수 있는 상황이라면 실제로 "
+    "선택한 활동은 비교에서 뺀다. 포기한 대안 중 실현 가능했던 최선의 대안 하나의 "
+    "가치를 기준으로 설명하고, 여러 대안의 가치를 더하지 않는다.\n"
 )
 
 
@@ -207,11 +218,19 @@ class AnswerGenerator:
 
     @staticmethod
     def _prompt(query: str, context: ContextBundle | str) -> str:
-        # 함수 역할: 입력을 처리하고 필요한 결과를 반환합니다.
-        context_text = (
-            context.text if isinstance(context, ContextBundle) else str(context)
-        )
-        return f"{TUTOR_PROMPT_RULES}\n질문: {query}\n\n컨텍스트:\n{context_text}"
+        # 질문이나 이력에만 있는 단어로 주제별 규칙을 활성화하지 않는다.
+        rules = TUTOR_PROMPT_RULES
+        if isinstance(context, ContextBundle):
+            context_text = context.text
+            if any(
+                doc.citation_key() in context.citation_labels.values()
+                and has_forgone_alternative(doc.content)
+                for doc in context.documents
+            ):
+                rules += "\n" + _OPPORTUNITY_COST_CHECK
+        else:
+            context_text = str(context)
+        return f"{rules}\n질문: {query}\n\n컨텍스트:\n{context_text}"
 
     @staticmethod
     def _offline_answer(query: str, context: ContextBundle | str) -> str:

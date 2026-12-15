@@ -91,13 +91,14 @@ LlamaIndex adapter는 `PGVectorStore` 검색 결과의 metadata를 `RetrievedDoc
 
 `ContextBuilder`는 현재 질문, rewrite 결과, 제한된 history, 검색 문서, learning concept/stage/concept를 하나의 prompt context로 만듭니다. Backend `verifiedContext`가 `VERIFIED`이고 `title`이 있으면 `[현재 학습 상태]`에 `학습 개념 이름=`을 추가합니다(`shortDefinition`은 넣지 않음). `AnswerGenerator`는 provider LLM을 호출하고 usage/timeout을 기록합니다.
 
-답변 프롬프트 버전은 `TUTOR_PROMPT_VERSION = "tutor-v3.2-citation-label"`이며 규칙 본문은 `app/rag/generation/answer_generator.py`의 `TUTOR_PROMPT_RULES`에 있습니다. 규칙 본문이 앞, `질문:`과 `컨텍스트:`가 뒤에 오는 구조입니다. 문구를 바꾸면 버전을 올리고, 버전이 다른 모델 비교 결과는 같은 출력 파일에 섞지 않습니다(결과 저장소는 `(case_id, model_id, mode, 반복 순번)`으로 완료를 판단합니다).
+답변 프롬프트 버전은 `TUTOR_PROMPT_VERSION = "tutor-v3.3-definition-consistency"`이며 규칙 본문은 `app/rag/generation/answer_generator.py`의 `TUTOR_PROMPT_RULES`에 있습니다. 규칙 본문이 앞, `질문:`과 `컨텍스트:`가 뒤에 오는 구조입니다. 문구를 바꾸면 버전을 올리고, 버전이 다른 모델 비교 결과는 같은 출력 파일에 섞지 않습니다(결과 저장소는 `(case_id, model_id, mode, 반복 순번)`으로 완료를 판단합니다).
 
 v3가 요구하는 답변 구성은 다음과 같습니다.
 
 - 4~7문장, 평문(마크다운 기호·표 없음), 해요체. 첫 문장에서 바로 답한다.
 - 질문 유형별 설명 틀: 뜻은 정의→일상 말 풀이, 차이는 같은 기준으로 나란히 비교, 이유·영향은 원인→전달 경로→결과, 적용은 일상 상황에 학습자료 조건 대입. `교수 전략 참고` 줄이 있으면 그 지침이 우선한다.
 - 핵심 문장은 학습자료의 용어와 표현을 살려 쓴다. grounding 검증이 답변 단어와 근거 단어의 일치 비율을 보기 때문이다.
+- 첫 문장과 예시의 결론을 같은 정의로 대조한다. 근거 블록에 남은 문서가 기회비용과 포기한 대안을 함께 다루면 하나만 선택할 수 있는 상황에서 포기한 최선의 대안을 기준으로 설명하도록 안내한다(v3.3).
 - 성격: 꼼꼼하고 차분한 선배. 아는 것과 모르는 것을 구분하고, 느낌표·이모지·유행어를 쓰지 않는다(v3.1).
 - 근거는 발행처와 제목을 본문에서 한 번 이름으로 짚는다("(발행처) 자료의 '(제목)' 항목에는"). 값이 `(없음)`이면 "학습자료에는"이라고만 쓴다. URL·버전·검수·검색방식 같은 관리용 항목은 옮기지 않는다(v3.1).
 - 학습자료로 확인되지 않는 부분은 그렇다고 구분해서 말한다. 투자 판단은 대신하지 않고 판단 기준이 되는 개념을 가르친다.
@@ -126,7 +127,8 @@ LLM 답변의 출처 표기(`출처:` 또는 `source:`)를 `app/rag/grounding/ci
 - 승인 상태가 아닌 청크의 인용은 유효하지 않음
 - citation이 실제 답변과 근거 문서의 token overlap 기준을 넘는지 확인. 겹침은 출처 표기를 뗀 본문과 인용한 승인 근거 사이에서 계산
 - 통과한 답변은 읽힌 표기를 표준 형태 `[출처: 문서ID/청크ID]`로 바꿔 내보냄. 인용 하나에 표기 하나, 사이는 한 칸, 같은 근거는 처음 한 번만. 표기를 감싼 `**`와 `인용표기=`도 표기의 일부로 바뀌고, 괄호 표기 바로 뒤의 마침표와 그 밖의 본문은 그대로. 읽힌 인용이 없는 표기(예: 자료 이름만 적은 괄호)는 바꾸지 않음. 모델이 고르지 않은 근거를 더하지 않음
-- 이 검사는 citation identity와 간단한 lexical overlap만 보장하며, 사실성·출처 원문 검증을 대체하지 않음
+- 단어가 충분히 겹쳐도 기회비용을 선택한 대안의 가치나 포기한 대안들의 합으로 단정하는 일부 표현이 인용한 학습자료와 충돌하면 기존 보류 응답을 반환한다. 모델을 추가로 호출하지 않는다. `tests/test_tutor_opportunity_cost.py`는 포기한 두 활동이 각각 7점과 3점인 사례에서 올바른 7점 예시 앞에 모순된 정의가 붙는 경우를 재현한다.
+- 이 검사는 특정 표현에 한정된다. 모든 문장의 의미나 예시의 계산 결과를 검증하지 않는다.
 
 최종 응답은 내부 API에서 `groundingStatus`, `sources`, `usage`로 반환됩니다. citation이 유효하지 않으면 `sources=[]`, `grounded=false`가 될 수 있습니다.
 
@@ -183,6 +185,7 @@ tutor_grounding {"event":"tutor_grounding","request_id":"…","grounding_status"
 | `CITATION_UNKNOWN_ID` | 읽은 번호·ID가 모두 검색 결과에 없음(일치한 인용이 함께 있으면 없는 것만 버리고 계속 판정) |
 | `CITATION_NOT_APPROVED` | 인용한 청크의 `review_status`가 승인 값이 아님 |
 | `OVERLAP_INSUFFICIENT` | ID는 맞지만 답변과 인용 근거의 겹침이 `grounding_min_overlap`에 못 미침 |
+| `OPPORTUNITY_COST_CONFLICT` | 기회비용의 비교 대상 또는 합산에 관한 단정이 승인된 인용 근거와 충돌함 |
 | `NONE` | 통과(GROUNDED) |
 
 질문, 답변, 대화 이력, 모델이 답변에 쓴 ID 문자열은 남기지 않습니다. `scripts/summarize_tutor_latency.py`는 `event=tutor_latency`인 줄만 읽으므로 이 줄이 섞여도 결과가 같습니다.
