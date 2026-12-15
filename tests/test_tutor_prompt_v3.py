@@ -53,9 +53,9 @@ def _delivered(answer: str) -> bool:
     return result.valid and result.grounded
 
 
-def test_prompt_version_is_v3_2():
-    # v3.1의 출처 규칙을 근거 블록의 번호 인용표기를 옮기는 규칙으로 바꾼 개정판이다.
-    assert TUTOR_PROMPT_VERSION == "tutor-v3.2-citation-label"
+def test_prompt_version_is_v3_3():
+    # 번호 인용을 유지하고 첫 문장과 예시에서 정의를 대조하도록 바꿨다.
+    assert TUTOR_PROMPT_VERSION == "tutor-v3.3-definition-consistency"
 
 
 def test_prompt_contains_query_and_context_verbatim():
