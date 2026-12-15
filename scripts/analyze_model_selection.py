@@ -48,6 +48,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--report", type=Path, default=ROOT / "reports" / "model_selection_report.md"
     )
     parser.add_argument(
+        "--planned-repetitions",
+        type=int,
+        default=None,
+        help=(
+            "repetitions per case that the live run was planned with; without it "
+            "the highest repetition found in the rows is used and recorded"
+        ),
+    )
+    parser.add_argument(
         "--report-only",
         action="store_true",
         help="print the record without writing --json-output/--report",
@@ -58,6 +67,17 @@ def build_parser() -> argparse.ArgumentParser:
 INPUT_OPTIONS = ("comparison", "quality", "dataset", "human_review", "context")
 
 
+def _analyze(args: argparse.Namespace) -> dict:
+    return analyze_model_selection(
+        comparison_rows=read_jsonl(args.comparison),
+        quality_rows=read_jsonl(args.quality),
+        dataset_rows=read_jsonl(args.dataset),
+        human_review_rows=read_jsonl(args.human_review),
+        context_rows=read_jsonl(args.context),
+        planned_repetitions=args.planned_repetitions,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     paths = {name: getattr(args, name) for name in INPUT_OPTIONS}
@@ -65,13 +85,10 @@ def main(argv: list[str] | None = None) -> int:
     for name in missing:
         option = "--" + name.replace("_", "-")
         print(f"warning: {option} not found: {paths[name]}", file=sys.stderr)
-    record = analyze_model_selection(
-        comparison_rows=read_jsonl(args.comparison),
-        quality_rows=read_jsonl(args.quality),
-        dataset_rows=read_jsonl(args.dataset),
-        human_review_rows=read_jsonl(args.human_review),
-        context_rows=read_jsonl(args.context),
-    )
+    try:
+        record = _analyze(args)
+    except ValueError as exc:
+        raise SystemExit(f"error: {exc}") from exc
     print(json.dumps(record, ensure_ascii=False, indent=2))
     if args.report_only:
         return 0
