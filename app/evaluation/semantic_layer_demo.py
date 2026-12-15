@@ -1,6 +1,6 @@
 # 파일 역할: 학습 기록만 다른 합성 학습자 둘을 같은 내부 튜터 경로에 넣어
 # 시맨틱 레이어의 효과를 나란히 보여 준다.
-"""Semantic layer demo with synthetic learners (no network, no real user data).
+"""Semantic layer demo with synthetic learners (no real user data).
 
 Two synthetic learners ask the same question with the same knowledge scope.
 Only their learning records differ (Backend-computed 0~1 values, misconception
@@ -13,8 +13,10 @@ generator, and the demo compares
 - the retrieved evidence documents, which must be identical: facts come only
   from approved documents and never change with the learner.
 
-The mock generator returns a fixed sentence, so differences in the answer body
-cannot be shown here; that needs a real model call and explicit approval.
+The default mock generator returns a fixed sentence, so it cannot show
+differences in the answer body. ``run_demo(llm=...)`` sends each request to a
+real tutor model instead (explicit approval needed). Those answers pass the same
+grounding validation and leak check and are shown as returned, including holds.
 """
 
 from __future__ import annotations
@@ -24,12 +26,17 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
+from app.core.config import Settings
+from app.core.exceptions import GenerationError
+from app.rag.generation.answer_generator import AnswerGenerator
+from app.rag.indexing.llm_factory import LLMFactory
 from app.rag.memory.context_builder import ContextBundle
 from app.rag.memory.history_manager import HistoryManager
 from app.rag.pipeline import MultiTurnRAG
 from app.rag.retrieval.retriever import InMemoryRetriever, Retriever
 from app.rag.retrieval.types import RetrievedDocument
 from app.schemas.tutor import InternalTutorRequest
+from app.services.tutor_recommendation import recommend
 from app.services.tutor_service import TutorService
 
 SYNTHETIC_NOTICE = (
@@ -40,9 +47,24 @@ MOCK_NOTICE = (
     "답변은 고정 문장을 돌려주는 모의 모델이 만들었습니다. "
     "답변 본문의 차이는 보여 주지 않습니다."
 )
+LIVE_NOTICE = (
+    "답변은 실제 튜터 모델이 만들었고 고르거나 다듬지 않았습니다. "
+    "학습자마다 한 번만 답했으므로, 본문 차이가 학습 기록 때문인지 "
+    "모델의 변동인지는 이 결과로 가를 수 없습니다."
+)
+# The candidate list, not the AI, decides which question can be recommended.
+ACTION_REASON = (
+    "추천 문항이 다른 이유: 백엔드가 두 학습자에게 서로 다른 후보 문항을 보냈습니다. "
+    "AI는 받은 후보 안에서만 고르며, 취약 개념을 찾아 추천한 것이 아닙니다."
+)
+STRATEGY_NOTE = (
+    "교수 전략은 응답(tutoringMeta)에만 있습니다. 이 시연의 요청에는 백엔드가 보내는 "
+    "teachingStrategy가 없어 전략이 답변 프롬프트에 들어가지 않습니다."
+)
 
 CURRENT_CONCEPT = "SYN_RATE"
 PREREQUISITE_CONCEPT = "SYN_MONEY"
+CONCEPT_TITLES = {CURRENT_CONCEPT: "기준금리", PREREQUISITE_CONCEPT: "통화량"}
 QUESTION = "기준금리가 오르면 대출금리는 왜 같이 오르나요?"
 
 PERSONALIZED_HEADER = "[개인화 학습정보"
@@ -115,6 +137,47 @@ class _CaptureGenerator:
         del query
         self.context = context
         return FIXED_ANSWER
+
+
+class _LiveGenerator(AnswerGenerator):
+    """The production answer generator, also keeping the context it was given."""
+
+    context: ContextBundle | None = None
+
+    async def generate(self, query: str, context: ContextBundle) -> str:
+        self.context = context
+        return await super().generate(query, context)
+
+
+class CallLimitedLLM:
+    """Count and cap provider calls. One instance is shared by both learners."""
+
+    def __init__(self, inner, max_calls: int):
+        self.inner = inner
+        self.model_id = getattr(inner, "model", "unknown")
+        self.max_calls = max_calls
+        self.calls = 0
+
+    async def acomplete(self, prompt: str):
+        if self.calls >= self.max_calls:
+            raise RuntimeError("maximum demo calls reached")
+        self.calls += 1
+        return await self.inner.acomplete(prompt)
+
+
+def max_live_calls(settings: Settings) -> int:
+    """Most provider calls a live demo can make, pipeline retries included."""
+    return len(learner_requests()) * (settings.rag_max_retries + 1)
+
+
+def build_live_llm(settings: Settings, max_calls: int) -> CallLimitedLLM:
+    """The configured tutor model, without the fallback model."""
+    llm = LLMFactory(settings.for_tutor()).create()
+    if llm is None:
+        raise ValueError("a live demo needs a configured tutor LLM provider")
+    # The client's own retries would not be counted against max_calls.
+    llm.max_retries = 0
+    return CallLimitedLLM(llm, max_calls)
 
 
 def _graph(prerequisite_mastery: float) -> dict[str, Any]:
@@ -290,6 +353,8 @@ def leaked_internal_values(answer: str, request: InternalTutorRequest) -> list[s
 @dataclass(slots=True)
 class LearnerDemoResult:
     label: str
+    weakness: float | None
+    prerequisite_mastery: float | None
     personalized_block: str | None
     graph_block: str | None
     diagnosis: str
@@ -305,21 +370,34 @@ class LearnerDemoResult:
     leaks: list[str] = field(default_factory=list)
 
 
-async def run_demo() -> list[LearnerDemoResult]:
+async def run_demo(llm: Any = None) -> list[LearnerDemoResult]:
+    """Run both learners. ``llm=None`` uses the fixed mock generator."""
     results: list[LearnerDemoResult] = []
     for label, request in learner_requests().items():
-        generator = _CaptureGenerator()
+        generator = _CaptureGenerator() if llm is None else _LiveGenerator(llm=llm)
         pipeline = MultiTurnRAG(
             history_manager=HistoryManager(),
             retriever=Retriever(InMemoryRetriever(synthetic_documents())),
             answer_generator=generator,
         )
-        response = await TutorService(pipeline).answer_internal(request)
-        text = generator.context.text if generator.context else ""
-        meta, action = response.tutoring_meta, response.proposed_action
+        personalized = request.personalized_context
+        mastery = personalized.concept_graph_context.learner_concept_mastery
+        try:
+            response = await TutorService(pipeline).answer_internal(request)
+        except GenerationError as exc:
+            # Show the failure; do not replace it with another answer.
+            response, error = None, type(exc).__name__
+        else:
+            error = None
+        meta, action = recommend(request)
+        context = generator.context
+        text = context.text if context else ""
+        answer = response.answer if response else ""
         results.append(
             LearnerDemoResult(
                 label=label,
+                weakness=personalized.learner_profile.weakness_score,
+                prerequisite_mastery=mastery.get(PREREQUISITE_CONCEPT),
                 personalized_block=context_block(text, PERSONALIZED_HEADER),
                 graph_block=context_block(text, GRAPH_HEADER),
                 diagnosis=meta.diagnosis.misconception_type.value,
@@ -329,23 +407,67 @@ async def run_demo() -> list[LearnerDemoResult]:
                 action_concept=action.concept_code,
                 action_question_id=action.question_id,
                 action_priority=action.priority.value,
+                # Retrieved, not cited: a held answer has no citations.
                 source_document_ids=sorted(
-                    {source.document_id for source in response.sources}
+                    {item.document_id for item in context.documents} if context else ()
                 ),
-                grounding_status=response.grounding_status.value,
-                answer=response.answer,
-                leaks=leaked_internal_values(response.answer, request),
+                grounding_status=(
+                    response.grounding_status.value if response else f"실패({error})"
+                ),
+                answer=answer,
+                leaks=leaked_internal_values(answer, request),
             )
         )
     return results
 
 
-def format_report(results: list[LearnerDemoResult]) -> str:
+def _connection_lines(results: list[LearnerDemoResult]) -> list[str]:
+    """Learning record -> explanation input -> review question, one line each."""
+
+    def joined(describe) -> str:
+        return " / ".join(f"{r.label}: {describe(r)}" for r in results)
+
+    def explanation_input(r: LearnerDemoResult) -> str:
+        hypothesis = "미확정 오개념 가설" in (r.personalized_block or "")
+        return "지표" + (" + 미확정 오개념 가설과 진단 근거" if hypothesis else "만")
+
+    def review_question(r: LearnerDemoResult) -> str:
+        return f"{CONCEPT_TITLES.get(r.action_concept, '—')} 문항"
+
+    def record(r: LearnerDemoResult) -> str:
+        return f"취약도 {r.weakness}, 선수 개념 숙련도 {r.prerequisite_mastery}"
+
+    return [
+        f"1. 학습 기록 — {joined(record)}",
+        f"2. 달라진 설명 입력 — {joined(explanation_input)}",
+        f"3. 달라진 복습 문항 — {joined(review_question)}",
+    ]
+
+
+def _leak_cell(result: LearnerDemoResult) -> str:
+    if not result.answer:
+        return "검사할 답변 없음"
+    return ", ".join(result.leaks) or "없음"
+
+
+def _answer_cell(result: LearnerDemoResult) -> str:
+    if not result.answer:
+        return "답변 없음"
+    # Table formatting only; the wording is the returned answer.
+    text = result.answer.replace("|", "\\|").replace("\n", "<br>")
+    return text if result.grounding_status == "GROUNDED" else f"**보류** — {text}"
+
+
+def format_report(results: list[LearnerDemoResult], *, live: bool = False) -> str:
     lines = [
         "# 시맨틱 레이어 시연 (합성 픽스처)",
         "",
+        *_connection_lines(results),
+        "",
+        ACTION_REASON,
+        "",
         SYNTHETIC_NOTICE,
-        MOCK_NOTICE,
+        LIVE_NOTICE if live else MOCK_NOTICE,
         f"공통 질문: {QUESTION}",
         f"공통 범위: knowledgeScope.conceptCodes=[{CURRENT_CONCEPT}], "
         "verifiedContext.sourceDocumentIds=[DOC-SYN-RATE]",
@@ -365,7 +487,7 @@ def format_report(results: list[LearnerDemoResult]) -> str:
         ("우선순위", lambda r: r.action_priority),
         ("검색된 근거 문서", lambda r: ", ".join(r.source_document_ids) or "—"),
         ("근거 검증", lambda r: r.grounding_status),
-        ("답변 본문 내부 값 노출", lambda r: ", ".join(r.leaks) or "없음"),
+        ("답변 본문 내부 값 노출", _leak_cell),
     ]
     for name, getter in rows:
         lines.append(f"| {name} | " + " | ".join(getter(r) for r in results) + " |")
@@ -379,8 +501,19 @@ def format_report(results: list[LearnerDemoResult]) -> str:
             else "다름 (확인 필요)"
         ),
         "",
-        "## 2. 컨텍스트에 실린 블록",
+        STRATEGY_NOTE,
+        "",
     ]
+    if live:
+        lines += [
+            "## 답변 본문",
+            "",
+            "| " + " | ".join(r.label for r in results) + " |",
+            "|" + "---|" * len(results),
+            "| " + " | ".join(_answer_cell(r) for r in results) + " |",
+            "",
+        ]
+    lines.append("## 2. 컨텍스트에 실린 블록")
     for result in results:
         lines += [
             "",

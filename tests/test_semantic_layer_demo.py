@@ -6,18 +6,25 @@ import asyncio
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from app.core.config import Settings
 from app.evaluation.semantic_layer_demo import (
+    ACTION_REASON,
     CURRENT_CONCEPT,
     PREREQUISITE_CONCEPT,
     SYNTHETIC_NOTICE,
+    CallLimitedLLM,
+    build_live_llm,
     format_report,
     leaked_internal_values,
     learner_requests,
+    max_live_calls,
     run_demo,
 )
+from scripts import demo_semantic_layer as cli
 
 ROOT = Path(__file__).resolve().parents[1]
 WEAK, FAMILIAR = "선수 개념이 취약한 학습자", "선수 개념에 익숙한 학습자"
@@ -115,3 +122,111 @@ def test_script_prints_report_offline():
     )
     assert SYNTHETIC_NOTICE in completed.stdout
     assert "FOUNDATION_EXPLANATION_V1" in completed.stdout
+
+
+def test_report_opens_with_the_three_step_connection(results):
+    lines = format_report(list(results.values())).splitlines()
+    first = [line for line in lines[1:] if line][:4]
+    assert first[0].startswith("1. 학습 기록 — ")
+    assert "취약도 0.75" in first[0] and "취약도 0.1" in first[0]
+    assert first[1].startswith("2. 달라진 설명 입력 — ")
+    assert first[2].startswith("3. 달라진 복습 문항 — ")
+    assert "통화량 문항" in first[2] and "기준금리 문항" in first[2]
+    # 추천이 다른 이유는 백엔드 후보이지 AI의 판단이 아니다.
+    assert first[3] == ACTION_REASON
+    assert "백엔드가" in ACTION_REASON and "추천한 것이 아닙니다" in ACTION_REASON
+
+
+def test_generated_strategy_is_not_claimed_to_shape_the_answer(results):
+    for result in results.values():
+        assert "교수 전략 참고" not in result.personalized_block
+    assert "전략이 답변 프롬프트에 들어가지 않습니다" in format_report(
+        list(results.values())
+    )
+
+
+# --- 실제 모델 경로 (모의 LLM으로 검사, 외부 호출 없음) ---------------------------
+
+GROUNDED_WEAK = (
+    "기준금리가 오르면 은행의 자금 조달 비용이 높아져 대출금리 상승 압력이 생겨요.\n"
+    "[출처: 1]"
+)
+UNGROUNDED = "출처 없이 지어낸 문장이에요."
+
+
+class FakeLLM:
+    def __init__(self, replies):
+        self.replies = list(replies)
+        self.prompts: list[str] = []
+
+    async def acomplete(self, prompt: str):
+        self.prompts.append(prompt)
+        reply = self.replies[len(self.prompts) - 1]
+        if isinstance(reply, Exception):
+            raise reply
+        return SimpleNamespace(text=reply, raw=None)
+
+
+def run_live(replies, max_calls=4):
+    fake = FakeLLM(replies)
+    llm = CallLimitedLLM(fake, max_calls)
+    return asyncio.run(run_demo(llm)), llm, fake
+
+
+def test_live_answers_pass_the_same_checks_and_are_shown_as_returned():
+    leaking = GROUNDED_WEAK.replace("생겨요.", "생겨요. 취약도는 0.75예요.")
+    (weak, familiar), llm, fake = run_live([leaking, UNGROUNDED])
+    assert llm.calls == 2
+    assert "취약도=0.75" in fake.prompts[0] and "취약도=0.1" in fake.prompts[1]
+
+    assert weak.grounding_status == "GROUNDED"
+    assert {"0.75", "취약도"} <= set(weak.leaks)
+    assert familiar.grounding_status == "INSUFFICIENT"
+    # 보류돼도 검색된 근거는 같다.
+    assert weak.source_document_ids == familiar.source_document_ids == ["DOC-SYN-RATE"]
+
+    report = format_report([weak, familiar], live=True)
+    assert "자금 조달 비용이 높아져" in report and "취약도는 0.75예요." in report
+    assert "**보류** — " in report
+    assert UNGROUNDED not in report
+    assert "모의 모델" not in report
+    assert "가를 수 없습니다" in report
+
+
+def test_live_call_limit_covers_pipeline_retries():
+    settings = Settings(_env_file=None)
+    failing = [RuntimeError("synthetic provider failure")] * 10
+    (weak, familiar), llm, fake = run_live(failing, max_calls=10)
+    assert len(fake.prompts) == llm.calls == max_live_calls(settings)
+    for result in (weak, familiar):
+        assert result.grounding_status == "실패(GenerationError)"
+        assert result.answer == ""
+    report = format_report([weak, familiar], live=True)
+    assert "답변 없음" in report and "검사할 답변 없음" in report
+
+    _, llm, fake = run_live(failing, max_calls=3)
+    assert len(fake.prompts) == llm.calls == 3
+
+
+def test_live_client_has_no_uncounted_retries_or_fallback():
+    settings = Settings(
+        _env_file=None,
+        llm_provider="openrouter",
+        llm_model="synthetic/model",
+        openrouter_api_key="sk-or-v1-fake",
+        tutor_fallback_enabled=True,
+        tutor_fallback_llm_model="synthetic/other",
+    )
+    llm = build_live_llm(settings, 4)
+    assert llm.inner.max_retries == 0
+    assert llm.model_id == "synthetic/model"
+
+
+@pytest.mark.parametrize("extra", [[], ["--max-calls", "1"]])
+def test_cli_execute_needs_a_call_limit(extra, monkeypatch):
+    def unexpected(*args):
+        raise AssertionError("no model may be built")
+
+    monkeypatch.setattr(cli, "build_live_llm", unexpected)
+    with pytest.raises(SystemExit, match="--max-calls of at least 2"):
+        cli.main(["--execute", *extra])
