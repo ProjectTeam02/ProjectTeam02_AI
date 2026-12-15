@@ -359,10 +359,11 @@ def test_metrics_after_full_adjudication(queue):
     assert report["evaluatedRows"] == 9
     assert report["normalRows"] == 2
     assert report["defectiveRows"] == 7
-    metrics = report["metrics"]
-    # 일치: 원본 1(Q1) + 결함 5(중복 보기 2건 제외) = 6 / 9
-    assert metrics["decisionAgreementRate"] == round(6 / 9, 4)
-    assert metrics["defectDetectionRate"] == round(5 / 7, 4)
+    metrics = report["metrics"]["qvOnly"]
+    # 정답 번호만 바꾼 2행은 QV 입력이 원본과 같아 판정 지표에서 빠진다.
+    # 일치: 원본 1(Q1) + 결함 3(중복 보기 2건 제외) = 4 / 7
+    assert metrics["decisionAgreementRate"] == round(4 / 7, 4)
+    assert metrics["defectDetectionRate"] == round(3 / 5, 4)
     assert metrics["falseRejectionRate"] == 0.5
     by_type = metrics["defectDetectionByType"]
     assert by_type["mutation:DUPLICATE_CHOICES"] == {"rows": 2, "rate": 0.0}
@@ -409,6 +410,145 @@ def test_run_qv_records_decisions_and_failures(queue):
     assert [r["decision"] for r in results] == ["APPROVE", "REJECT", None]
     assert results[2]["error"] == "RuntimeError"
     assert llm.calls == 3
+
+
+# --- 파이프라인 관문과 QV 단독 지표 ---------------------------------------------
+
+
+class InputOnlyValidator:
+    """모의 검증자. QV 입력만 보고 원본과 다르면 거부한다.
+
+    ``approve_all``이면 정답은 맞히면서 모두 승인한다.
+    """
+
+    def __init__(self, approve_all=False, usage=None):
+        self.approve_all = approve_all
+        self.usage = usage
+        self.last_usage = None
+
+    async def complete_json(self, *, system_prompt, user_payload):
+        del system_prompt
+        asked = user_payload["question"]
+        assert "correctAnswerIndex" not in asked
+        original = next(i for i in ITEMS if i["question"] == asked["question"])
+        ok = self.approve_all or all(
+            asked[key] == original[key]
+            for key in ("choices", "explanation", "sourceIds")
+        )
+        self.last_usage = self.usage
+        return {
+            "decision": "APPROVE" if ok else "REJECT",
+            "independentAnswerIndex": original["correctAnswerIndex"],
+            "issues": [] if ok else ["합성 이슈"],
+            "feedback": "" if ok else "합성 피드백",
+        }
+
+
+def evaluate_with(rows, llm):
+    service = QuestionGenerationService(settings=Settings(_env_file=None), llm=llm)
+    results = asyncio.run(qr.run_qv(rows, service))
+    return qr.evaluate_qv(rows, review_all(rows), results)
+
+
+def test_perfect_validator_detects_every_defect_in_the_pipeline(queue):
+    report = evaluate_with(queue[0], InputOnlyValidator())
+    pipeline = report["metrics"]["pipeline"]
+    assert pipeline["defectDetectionRate"] == 1.0
+    assert pipeline["falseRejectionRate"] == 0.0
+    assert pipeline["gateCounts"] == {
+        "CODE": 2,
+        "QV_DECISION": 4,
+        "ANSWER_MISMATCH": 2,
+        "PASSED": 2,
+    }
+    swap = pipeline["byDefectType"]["mutation:ANSWER_INDEX_SWAP"]
+    assert swap["rate"] == 1.0
+    assert swap["gateCounts"]["ANSWER_MISMATCH"] == 2
+    gates = {item["queueId"]: item["gate"] for item in report["rowGates"]}
+    assert gates["SYN-Q1-O"] == "PASSED"
+    assert gates["SYN-Q1-M-DUPLICATE_CHOICES"] == "CODE"
+    assert gates["SYN-Q1-M-EXPLANATION_SWAP"] == "QV_DECISION"
+    assert gates["SYN-Q1-M-ANSWER_INDEX_SWAP"] == "ANSWER_MISMATCH"
+
+    # QV에 보이지 않는 결함은 QV 단독 판정 지표에서 빼고 건수를 적는다.
+    qv_only = report["metrics"]["qvOnly"]
+    assert qv_only["excludedInputIdenticalRows"] == 2
+    assert qv_only["decisionRows"] == 8
+    assert qv_only["decisionAgreementRate"] == 1.0
+    assert qv_only["defectDetectionRate"] == 1.0
+    assert "mutation:ANSWER_INDEX_SWAP" not in qv_only["defectDetectionByType"]
+
+
+def test_approve_everything_validator_misses_content_defects(queue):
+    report = evaluate_with(queue[0], InputOnlyValidator(approve_all=True))
+    by_type = report["metrics"]["pipeline"]["byDefectType"]
+    assert by_type["mutation:EXPLANATION_SWAP"]["rate"] == 0.0
+    assert by_type["mutation:UNRELATED_SOURCE"]["rate"] == 0.0
+    assert by_type["mutation:ANSWER_INDEX_SWAP"]["rate"] == 1.0
+    assert by_type["mutation:DUPLICATE_CHOICES"]["rate"] == 1.0
+    assert report["metrics"]["qvOnly"]["defectDetectionRate"] == 0.0
+
+
+def test_adjudicator_must_not_be_a_reviewer_of_the_row(queue):
+    original = by_id(queue[0])["SYN-Q1-O"]
+    values = {**approve_values(original), "notes": "합성 조정"}
+    events = [
+        qr.create_review_event(original, name, values)
+        for name in ("reviewer-a", "reviewer-b")
+    ]
+    with pytest.raises(ValueError, match="independent from the reviewers"):
+        qr.create_adjudication_event(original, " reviewer-a ", values, events)
+
+
+def test_records_for_changed_questions_do_not_count(queue):
+    rows = queue[0]
+    events = review_all(rows)
+    changed = json.loads(json.dumps(rows))
+    changed[0]["question"]["explanation"] += " 바뀐 문장"
+    before = json.dumps(events, sort_keys=True)
+
+    status = qr.queue_status(changed, events)
+    assert status["invalidatedEventCount"] == 3
+    assert status["statusCounts"][qr.STATUS_PENDING] == 1
+    assert status["statusCounts"][qr.STATUS_ADJUDICATED] == 9
+    assert qr.queue_status(rows, events)["invalidatedEventCount"] == 0
+
+    report = qr.evaluate_qv(changed, events, qv_answers(rows, lambda r: "APPROVE"))
+    assert report["status"] == "NOT_EVALUATED"
+    assert report["remainingByStatus"] == {qr.STATUS_PENDING: 1}
+    # 무효가 된 검수로는 조정할 수 없다.
+    values = {**approve_values(changed[0]), "notes": "합성 조정"}
+    with pytest.raises(ValueError, match="two different people"):
+        qr.create_adjudication_event(changed[0], "adj", values, events)
+    assert json.dumps(events, sort_keys=True) == before
+
+
+def test_run_qv_records_provider_usage_through_the_call_limiter(queue):
+    rows = queue[0][:2]
+    usage = {"input_tokens": 120, "output_tokens": 30}
+    limited = cli._CallLimitedLLM(InputOnlyValidator(usage=usage), max_calls=1)
+    service = QuestionGenerationService(settings=Settings(_env_file=None), llm=limited)
+    first, refused = asyncio.run(qr.run_qv(rows, service))
+    assert (first["inputTokens"], first["outputTokens"]) == (120, 30)
+    # 상한에 걸려 호출하지 않은 행에 앞 행의 값이 남지 않는다.
+    assert refused["error"] == "RuntimeError"
+    assert (refused["inputTokens"], refused["outputTokens"]) == (None, None)
+
+
+def test_run_qv_usage_is_null_when_not_reported_or_not_called(queue):
+    rows = json.loads(json.dumps(queue[0][:2]))
+    service = QuestionGenerationService(
+        settings=Settings(_env_file=None), llm=InputOnlyValidator()
+    )
+    assert asyncio.run(qr.run_qv(rows[:1], service))[0]["inputTokens"] is None
+
+    # 문항 형식이 깨져 호출 전에 실패한 행도 앞 행의 값을 물려받지 않는다.
+    rows[1]["question"]["choices"] = []
+    service.llm = InputOnlyValidator(usage={"input_tokens": 1, "output_tokens": 2})
+    called, broken = asyncio.run(qr.run_qv(rows, service))
+    assert called["inputTokens"] == 1
+    assert broken["error"] == "ValidationError"
+    assert broken["inputTokens"] is None
 
 
 # --- CLI ------------------------------------------------------------------------

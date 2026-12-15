@@ -15,6 +15,8 @@ first. This module
 4. evaluates QV results only when every row in the evaluation set has two
    distinct reviewers and an adjudication, and only when QV answered every row.
    Otherwise it returns NOT_EVALUATED / INCOMPLETE with the remaining counts.
+   Pipeline metrics (the same gates as ``generate()``) and QV-only metrics are
+   reported separately and never combined.
 
 The source sample file is never modified. Queue, events and results contain
 question text and must stay local (under ``data/``, which is git-ignored).
@@ -31,9 +33,11 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 from app.question_generation.evidence import _to_evidence
+from app.question_generation.service import validate_question
 from app.schemas.question_generation import (
     EvidenceSource,
     GeneratedQuestion,
+    GenerationRequest,
     ValidationDecision,
 )
 
@@ -92,6 +96,13 @@ STATUS_IN_REVIEW = "IN_REVIEW"
 STATUS_NEEDS_ADJUDICATION = "NEEDS_ADJUDICATION"
 STATUS_ADJUDICATED = "ADJUDICATED"
 
+# Where a row stops, in the order the generation service checks it.
+GATE_CODE = "CODE"
+GATE_QV_DECISION = "QV_DECISION"
+GATE_ANSWER_MISMATCH = "ANSWER_MISMATCH"
+GATE_PASSED = "PASSED"
+GATES = (GATE_CODE, GATE_QV_DECISION, GATE_ANSWER_MISMATCH, GATE_PASSED)
+
 REVIEW_EVENT = "QV_ITEM_REVIEW"
 ADJUDICATION_EVENT = "QV_ITEM_ADJUDICATION"
 
@@ -102,6 +113,10 @@ def utc_now() -> str:
 
 def sha256_text(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def question_sha256(row: Mapping[str, Any]) -> str:
+    return sha256_text(json.dumps(row["question"], sort_keys=True))
 
 
 def fold_whitespace(value: str) -> str:
@@ -448,7 +463,7 @@ def create_review_event(
         "schema": EVENT_SCHEMA,
         "eventType": REVIEW_EVENT,
         "queueId": row["queueId"],
-        "questionSha256": sha256_text(json.dumps(row["question"], sort_keys=True)),
+        "questionSha256": question_sha256(row),
         "reviewerId": reviewer_id,
         "notes": str(values.get("notes") or ""),
         "createdAt": utc_now(),
@@ -465,22 +480,44 @@ def create_adjudication_event(
     adjudicator_id = adjudicator_id.strip()
     if not adjudicator_id:
         raise ValueError("adjudicator_id is required")
-    reviewers = latest_reviews(events).get(row["queueId"], {})
+    current, _ = split_events([row], events)
+    reviewers = latest_reviews(current).get(row["queueId"], {})
     if len(reviewers) < 2:
         raise ValueError("adjudication needs reviews from two different people")
+    if adjudicator_id in reviewers:
+        raise ValueError("adjudicator must be independent from the reviewers")
     if not str(values.get("notes") or "").strip():
         raise ValueError("adjudication notes are required")
     return {
         "schema": EVENT_SCHEMA,
         "eventType": ADJUDICATION_EVENT,
         "queueId": row["queueId"],
-        "questionSha256": sha256_text(json.dumps(row["question"], sort_keys=True)),
+        "questionSha256": question_sha256(row),
         "adjudicatorId": adjudicator_id,
         "reviewerIds": sorted(reviewers),
         "notes": str(values["notes"]),
         "createdAt": utc_now(),
         **_validate_judgement(row, values),
     }
+
+
+def split_events(
+    rows: Iterable[Mapping[str, Any]], events: Iterable[Mapping[str, Any]]
+) -> tuple[list[Mapping[str, Any]], list[Mapping[str, Any]]]:
+    """Split events into (current, invalidated).
+
+    An event counts only for the exact question it was recorded on. Once the
+    queue holds a different question, the event stays in the file but is not
+    used, and the row goes back to the matching earlier status.
+    """
+    hashes = {row["queueId"]: question_sha256(row) for row in rows}
+    current: list[Mapping[str, Any]] = []
+    invalidated: list[Mapping[str, Any]] = []
+    for event in events:
+        expected = hashes.get(event.get("queueId"))
+        matches = expected is not None and event.get("questionSha256") == expected
+        (current if matches else invalidated).append(event)
+    return current, invalidated
 
 
 def latest_reviews(
@@ -529,8 +566,9 @@ _AGREEMENT_FIELDS = (
 def queue_status(
     rows: list[Mapping[str, Any]], events: list[Mapping[str, Any]]
 ) -> dict[str, Any]:
-    reviews = latest_reviews(events)
-    adjudications = latest_adjudications(events)
+    current, invalidated = split_events(rows, events)
+    reviews = latest_reviews(current)
+    adjudications = latest_adjudications(current)
     statuses = Counter(
         row_status(row["queueId"], reviews, adjudications) for row in rows
     )
@@ -556,6 +594,7 @@ def queue_status(
         },
         "kindCounts": dict(Counter(row["kind"] for row in rows)),
         "rowsWithReviewerDisagreement": disagreements,
+        "invalidatedEventCount": len(invalidated),
     }
 
 
@@ -577,8 +616,9 @@ def evaluate_qv(
     every eligible row. Defect drafts whose defect was not confirmed are left
     out of the evaluation set (they are not valid defects).
     """
-    reviews = latest_reviews(events)
-    adjudications = latest_adjudications(events)
+    current, invalidated = split_events(rows, events)
+    reviews = latest_reviews(current)
+    adjudications = latest_adjudications(current)
     not_ready = Counter(
         row_status(row["queueId"], reviews, adjudications)
         for row in rows
@@ -590,6 +630,7 @@ def evaluate_qv(
             "reason": "rows without two reviewers and adjudication",
             "remainingRows": sum(not_ready.values()),
             "remainingByStatus": dict(not_ready),
+            "invalidatedEventCount": len(invalidated),
             "metrics": None,
         }
 
@@ -616,71 +657,172 @@ def evaluate_qv(
             "metrics": None,
         }
 
-    agree = 0
+    row_gates = []
+    for row, final in eligible:
+        gate, code_error = pipeline_gate(row, by_id[row["queueId"]])
+        row_gates.append(
+            {
+                "queueId": row["queueId"],
+                "defective": _is_defective(final),
+                "gate": gate,
+                "codeError": code_error,
+            }
+        )
+    defective = sum(item["defective"] for item in row_gates)
+    return {
+        "status": "EVALUATED",
+        "evaluatedRows": len(eligible),
+        "excludedUnconfirmedDrafts": excluded,
+        "normalRows": len(eligible) - defective,
+        "defectiveRows": defective,
+        "metrics": {
+            "pipeline": _pipeline_metrics(eligible, row_gates),
+            "qvOnly": _qv_only_metrics(eligible, by_id),
+        },
+        "rowGates": row_gates,
+        "notes": [
+            "pipeline and qvOnly measure different things; do not combine them",
+            "a rate is null when its denominator is zero",
+        ],
+    }
+
+
+def _is_defective(final: Mapping[str, Any]) -> bool:
+    return final["expectedDecision"] != ValidationDecision.APPROVE.value
+
+
+def _defect_labels(row: Mapping[str, Any], final: Mapping[str, Any]) -> list[str]:
+    labels = list(final.get("defectTypes") or [])
+    if row["kind"] == KIND_MUTANT:
+        labels.append(f"mutation:{row['mutationType']}")
+    return labels
+
+
+def pipeline_gate(
+    row: Mapping[str, Any], qv: Mapping[str, Any]
+) -> tuple[str, str | None]:
+    """The gate that stops this row in ``QuestionGenerationService.generate()``.
+
+    First pass only: REVISE counts as stopped, the revision loop is not run.
+    """
+    request, candidate, evidence = _qv_inputs(row)
+    error = validate_question(
+        candidate,
+        request=request,
+        evidence=evidence,
+        existing=[],
+        batch_questions=[candidate],
+    )
+    if error:
+        return GATE_CODE, error
+    if qv["decision"] != ValidationDecision.APPROVE.value:
+        return GATE_QV_DECISION, None
+    if qv.get("independentAnswerIndex") != candidate.correct_answer_index:
+        return GATE_ANSWER_MISMATCH, None
+    return GATE_PASSED, None
+
+
+def _gate_counts(gates: Iterable[str]) -> dict[str, int]:
+    counts = Counter(gates)
+    return {gate: counts.get(gate, 0) for gate in GATES}
+
+
+def _pipeline_metrics(
+    eligible: list[tuple[Mapping[str, Any], Mapping[str, Any]]],
+    row_gates: list[dict[str, Any]],
+) -> dict[str, Any]:
+    defective = [item["gate"] for item in row_gates if item["defective"]]
+    normal = [item["gate"] for item in row_gates if not item["defective"]]
+    by_type: dict[str, list[str]] = defaultdict(list)
+    for (row, final), item in zip(eligible, row_gates, strict=True):
+        if item["defective"]:
+            for label in _defect_labels(row, final):
+                by_type[label].append(item["gate"])
+
+    def stopped_rate(gates: list[str]) -> float | None:
+        return _rate(sum(gate != GATE_PASSED for gate in gates), len(gates))
+
+    return {
+        "defectDetectionRate": stopped_rate(defective),
+        "falseRejectionRate": stopped_rate(normal),
+        "gateCounts": _gate_counts(defective + normal),
+        "byDefectType": {
+            label: {
+                "rows": len(gates),
+                "rate": stopped_rate(gates),
+                "gateCounts": _gate_counts(gates),
+            }
+            for label, gates in sorted(by_type.items())
+        },
+    }
+
+
+def _same_qv_input_as_origin(row: Mapping[str, Any]) -> bool:
+    """QV is never sent correctAnswerIndex, so it cannot see this defect."""
+    return row["kind"] == KIND_MUTANT and row["changedFields"] == ["correctAnswerIndex"]
+
+
+def _qv_only_metrics(
+    eligible: list[tuple[Mapping[str, Any], Mapping[str, Any]]],
+    by_id: Mapping[str, Mapping[str, Any]],
+) -> dict[str, Any]:
+    agree = decision_rows = input_identical = 0
     normal = normal_flagged = 0
     defective = defective_detected = 0
     by_type: dict[str, list[int]] = defaultdict(lambda: [0, 0])
     answer_rows = answer_hits = 0
     for row, final in eligible:
         qv = by_id[row["queueId"]]
-        agree += qv["decision"] == final["expectedDecision"]
-        is_defective = final["expectedDecision"] != "APPROVE"
-        flagged = qv["decision"] != "APPROVE"
-        if is_defective:
-            defective += 1
-            defective_detected += flagged
-            types = list(final.get("defectTypes") or [])
-            if row["kind"] == KIND_MUTANT:
-                types.append(f"mutation:{row['mutationType']}")
-            for defect in types:
-                by_type[defect][0] += 1
-                by_type[defect][1] += flagged
-        else:
-            normal += 1
-            normal_flagged += flagged
         if final.get("correctAnswerIndex") is not None:
             answer_rows += 1
             answer_hits += (
                 qv.get("independentAnswerIndex") == final["correctAnswerIndex"]
             )
-
+        if _same_qv_input_as_origin(row):
+            input_identical += 1
+            continue
+        decision_rows += 1
+        agree += qv["decision"] == final["expectedDecision"]
+        flagged = qv["decision"] != ValidationDecision.APPROVE.value
+        if _is_defective(final):
+            defective += 1
+            defective_detected += flagged
+            for label in _defect_labels(row, final):
+                by_type[label][0] += 1
+                by_type[label][1] += flagged
+        else:
+            normal += 1
+            normal_flagged += flagged
     return {
-        "status": "EVALUATED",
-        "evaluatedRows": len(eligible),
-        "excludedUnconfirmedDrafts": excluded,
-        "normalRows": normal,
-        "defectiveRows": defective,
-        "metrics": {
-            "decisionAgreementRate": _rate(agree, len(eligible)),
-            "defectDetectionRate": _rate(defective_detected, defective),
-            "defectDetectionByType": {
-                defect: {"rows": counts[0], "rate": _rate(counts[1], counts[0])}
-                for defect, counts in sorted(by_type.items())
-            },
-            "falseRejectionRate": _rate(normal_flagged, normal),
-            "independentAnswerAccuracy": _rate(answer_hits, answer_rows),
-            "independentAnswerRows": answer_rows,
+        "decisionRows": decision_rows,
+        "excludedInputIdenticalRows": input_identical,
+        "decisionAgreementRate": _rate(agree, decision_rows),
+        "defectDetectionRate": _rate(defective_detected, defective),
+        "defectDetectionByType": {
+            label: {"rows": counts[0], "rate": _rate(counts[1], counts[0])}
+            for label, counts in sorted(by_type.items())
         },
-        "notes": [
-            "defectDetectionRate is null when there are no defective rows",
-            "falseRejectionRate is null when there are no normal rows",
-        ],
+        "falseRejectionRate": _rate(normal_flagged, normal),
+        "independentAnswerAccuracy": _rate(answer_hits, answer_rows),
+        "independentAnswerRows": answer_rows,
     }
 
 
-async def run_qv(rows: list[Mapping[str, Any]], service) -> list[dict[str, Any]]:
-    """Run the existing QV call (prompt and decision values unchanged) on rows.
-
-    ``service`` is a ``QuestionGenerationService``; its LLM decides whether the
-    call is real or mock. Failures are recorded without a decision so the
-    evaluation stays INCOMPLETE instead of guessing.
-    """
-    from app.schemas.question_generation import GenerationRequest
-
-    results: list[dict[str, Any]] = []
-    for row in rows:
-        request = row["request"]
-        evidence = [
+def _qv_inputs(
+    row: Mapping[str, Any],
+) -> tuple[GenerationRequest, GeneratedQuestion, list[EvidenceSource]]:
+    request = row["request"]
+    return (
+        GenerationRequest.model_validate(
+            {
+                "topic": request["topic"],
+                "difficulty": request["difficulty"],
+                "questionCount": 1,
+                "learningObjectives": request["learningObjectives"],
+            }
+        ),
+        GeneratedQuestion.model_validate(row["question"]),
+        [
             EvidenceSource(
                 source_id=source["sourceId"],
                 document_id=source["documentId"],
@@ -689,39 +831,54 @@ async def run_qv(rows: list[Mapping[str, Any]], service) -> list[dict[str, Any]]
                 publisher=source.get("publisher"),
             )
             for source in row["evidence"]
-        ]
+        ],
+    )
+
+
+def _usage_fields(usage: Any) -> dict[str, int | None]:
+    values = usage if isinstance(usage, Mapping) else {}
+    return {
+        "inputTokens": values.get("input_tokens"),
+        "outputTokens": values.get("output_tokens"),
+    }
+
+
+async def run_qv(rows: list[Mapping[str, Any]], service) -> list[dict[str, Any]]:
+    """Run the existing QV call (prompt and decision values unchanged) on rows.
+
+    ``service`` is a ``QuestionGenerationService``; its LLM decides whether the
+    call is real or mock. Failures are recorded without a decision so the
+    evaluation stays INCOMPLETE instead of guessing. Token counts are the ones
+    the provider reported for that row's call, otherwise null.
+    """
+    results: list[dict[str, Any]] = []
+    for row in rows:
+        result: dict[str, Any] = {
+            "queueId": row["queueId"],
+            "decision": None,
+            "independentAnswerIndex": None,
+            "issueCount": None,
+            "error": None,
+            **_usage_fields(None),
+        }
+        results.append(result)
         try:
-            candidate = GeneratedQuestion.model_validate(row["question"])
+            request, candidate, evidence = _qv_inputs(row)
+        except Exception as exc:
+            result["error"] = type(exc).__name__
+            continue
+        try:
             verdict = await service._validate_question(
-                request=GenerationRequest.model_validate(
-                    {
-                        "topic": request["topic"],
-                        "difficulty": request["difficulty"],
-                        "questionCount": 1,
-                        "learningObjectives": request["learningObjectives"],
-                    }
-                ),
+                request=request,
                 candidate=candidate,
                 evidence=evidence,
                 existing=[],
             )
-            results.append(
-                {
-                    "queueId": row["queueId"],
-                    "decision": verdict.decision.value,
-                    "independentAnswerIndex": verdict.independent_answer_index,
-                    "issueCount": len(verdict.issues),
-                    "error": None,
-                }
-            )
+            result["decision"] = verdict.decision.value
+            result["independentAnswerIndex"] = verdict.independent_answer_index
+            result["issueCount"] = len(verdict.issues)
         except Exception as exc:
-            results.append(
-                {
-                    "queueId": row["queueId"],
-                    "decision": None,
-                    "independentAnswerIndex": None,
-                    "issueCount": None,
-                    "error": type(exc).__name__,
-                }
-            )
+            result["error"] = type(exc).__name__
+        # A response that failed schema checks was still billed, so keep its usage.
+        result.update(_usage_fields(getattr(service.llm, "last_usage", None)))
     return results
