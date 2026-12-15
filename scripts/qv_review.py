@@ -149,12 +149,17 @@ class _CallLimitedLLM:
         self.inner = inner
         self.max_calls = max_calls
         self.calls = 0
+        self.last_usage: dict | None = None
 
     async def complete_json(self, **kwargs):
+        self.last_usage = None
         if self.calls >= self.max_calls:
             raise RuntimeError("maximum QV calls reached")
         self.calls += 1
-        return await self.inner.complete_json(**kwargs)
+        try:
+            return await self.inner.complete_json(**kwargs)
+        finally:
+            self.last_usage = getattr(self.inner, "last_usage", None)
 
 
 def _build_live_service(max_calls: int):

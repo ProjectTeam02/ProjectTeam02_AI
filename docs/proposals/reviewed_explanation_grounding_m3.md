@@ -102,4 +102,4 @@ B·C에서는 색인을 바꾸지 않습니다. A를 고른다면:
 
 - `docs/proposals/tutor_backend_agenda_t6.md` 안건 1 (문항 복습 맥락)
 - `docs/proposals/verified_answer_reuse_g5.md` (검증된 튜터 답 재사용. 이 제안과 별개: 그쪽은 튜터 답, 이쪽은 문항 해설)
-- `docs/qv_evaluation.md` (PR #88, 미병합. 문항 사람 검수 절차. 같은 검수 이력을 이 제안의 대상 조건에 쓸 수 있음)
+- `docs/qv_evaluation.md` (PR #88, 2026-12-12 병합. 문항 사람 검수 절차. 같은 검수 이력을 이 제안의 대상 조건에 쓸 수 있음)

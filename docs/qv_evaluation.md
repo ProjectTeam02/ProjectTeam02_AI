@@ -53,10 +53,14 @@ APPROVE하는 검증기가 만점을 받으므로, 샘플에는 결함 문항이
    .venv/bin/python scripts/qv_review.py review --queue-id <행ID> --reviewer-id <검수자> --answers answers.json
    ```
 3. 두 사람의 기록이 모이면 조정자가 최종 값을 기록합니다(두 사람이 일치해도 조정 기록이 필요합니다. 메모 필수).
+   조정자는 그 행을 검수하지 않은 세 번째 사람이어야 합니다. 검수자가 조정하려 하면 기록을 거부합니다.
    ```bash
    .venv/bin/python scripts/qv_review.py adjudicate --queue-id <행ID> --adjudicator-id <조정자> --answers final.json
    ```
-4. 진행 확인: `scripts/qv_review.py status` (상태별 건수, 검수자 불일치 행 수).
+4. 진행 확인: `scripts/qv_review.py status` (상태별 건수, 검수자 불일치 행 수, 무효가 된 기록 수).
+
+검수·조정 기록은 기록할 때의 문항에만 유효합니다. 큐의 문항이 바뀌어 `questionSha256`이 달라지거나 큐에 그 행이 없으면
+그 기록은 세지 않고, 행은 검수가 덜 된 상태로 돌아갑니다. 기록 파일은 지우지 않으며 건수는 `invalidatedEventCount`로 나옵니다.
 
 검수 항목(답안 JSON):
 
@@ -85,12 +89,43 @@ APPROVE하는 검증기가 만점을 받으므로, 샘플에는 결함 문항이
 
 평가 대상은 원본 전부와 `defectConfirmed=YES`인 변형 초안입니다. 결함이 성립하지 않은 초안은 빼고 건수만 적습니다.
 
+지표는 두 묶음이며, **두 묶음을 한 수치로 합치지 않습니다.**
+
+운영은 QV에 생성자의 정답 번호를 보내지 않습니다. QV가 먼저 독립적으로 풀게 하려는 설계입니다. 정답 번호가 틀린 문항은
+QV의 `decision`이 아니라, 그 뒤에 `independentAnswerIndex`와 문항의 정답을 비교하는 단계에서 걸립니다. 그래서 운영 전체가
+결함을 거르는지(파이프라인)와 QV의 판정이 맞는지(QV 단독)를 따로 잽니다.
+
+### 파이프라인 지표 (`metrics.pipeline`)
+
+행마다 운영(`QuestionGenerationService.generate`)과 같은 순서로 처음 걸린 관문을 `rowGates`에 남깁니다.
+
+| 관문 | 뜻 |
+|---|---|
+| `CODE` | `validate_question`이 거부. 운영에서는 QV를 부르기 전에 걸림 (예: 보기 중복) |
+| `QV_DECISION` | `decision`이 `APPROVE`가 아님 |
+| `ANSWER_MISMATCH` | `APPROVE`지만 `independentAnswerIndex`가 문항의 `correctAnswerIndex`와 다름 |
+| `PASSED` | 모두 통과 |
+
 | 지표 | 정의 |
 |---|---|
-| 판정 일치율 `decisionAgreementRate` | QV의 `decision`이 조정된 기대 판정과 같은 행 ÷ 평가 대상 행 |
-| 결함 검출률 `defectDetectionRate` | 결함 행(기대 판정 ≠ `APPROVE`) 중 QV가 `APPROVE`가 아닌 판정을 낸 비율. 결함 유형별(`defectDetectionByType`, 변형 유형은 `mutation:<유형>`)로도 냄 |
-| 오탈락률 `falseRejectionRate` | 정상 행(기대 판정 = `APPROVE`) 중 QV가 `REVISE`/`REJECT`를 낸 비율 |
+| 검출률 `defectDetectionRate` | 결함 행(기대 판정 ≠ `APPROVE`) 중 `PASSED`가 아닌 비율 |
+| 오탈락률 `falseRejectionRate` | 정상 행(기대 판정 = `APPROVE`) 중 `PASSED`가 아닌 비율 |
+| `gateCounts`, `byDefectType` | 관문별 건수, 결함 유형별 행 수·검출률·관문별 건수. 변형 유형은 `mutation:<유형>` |
+
+첫 검증까지만 봅니다. `REVISE` 뒤의 재작성 반복은 실행하지 않고 걸린 것으로 셉니다. 기존 문항·같은 묶음의 문항과 겹치는지는
+큐에 그 정보가 없어 검사하지 않습니다.
+
+### QV 단독 지표 (`metrics.qvOnly`)
+
+| 지표 | 정의 |
+|---|---|
+| 판정 일치율 `decisionAgreementRate` | QV의 `decision`이 조정된 기대 판정과 같은 비율 (분모 `decisionRows`) |
+| 결함 검출률 `defectDetectionRate` | 결함 행 중 QV가 `APPROVE`가 아닌 판정을 낸 비율. 유형별은 `defectDetectionByType` |
+| 오탈락률 `falseRejectionRate` | 정상 행 중 QV가 `REVISE`/`REJECT`를 낸 비율 |
 | 독립 풀이 정답률 `independentAnswerAccuracy` | 조정된 정답이 있는 행 중 QV의 `independentAnswerIndex`가 그 정답과 같은 비율 |
+
+`ANSWER_INDEX_SWAP`은 QV 입력이 원본과 같아서 QV가 구별할 수 없습니다. 판정 일치율과 결함 검출률에서 빼고,
+뺀 건수를 `excludedInputIdenticalRows`에 적습니다. 독립 풀이 정답률에는 남깁니다.
 
 분모가 0이면 그 지표는 `null`입니다.
 
@@ -103,7 +138,8 @@ APPROVE하는 검증기가 만점을 받으므로, 샘플에는 결함 문항이
 ```
 
 - 행마다 1회, 재시도 없음. 모델은 Settings의 문제 생성 설정(`for_question_generation`)을 따르며 코드에 모델명을 적지 않습니다.
-- 지금 QV 호출 경로는 provider usage를 남기지 않으므로 비용은 계산하지 않습니다. 비용 상한은 호출 수 상한으로만 겁니다.
+- 결과 행에 provider가 돌려준 입력·출력 토큰 수(`inputTokens`, `outputTokens`)를 남깁니다. 값이 없거나 호출하지 않은 행은 `null`입니다.
+  비용은 계산하지 않으며, 비용 상한은 호출 수 상한으로만 겁니다.
 - 테스트와 CI는 모의 LLM만 씁니다(`tests/test_qv_review.py`).
 
 ## 파일 위치와 커밋
