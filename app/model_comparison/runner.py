@@ -129,6 +129,10 @@ class _BudgetedLLM:
 class ModelComparisonRunner:
     """Run identical Multi-turn RAG inputs against each model in the catalog."""
 
+    # Written to rows that fail before a provider call. Subclasses that send a
+    # different prompt override it.
+    prompt_version = TUTOR_PROMPT_VERSION
+
     def __init__(
         self,
         settings: Settings | None = None,
@@ -210,6 +214,7 @@ class ModelComparisonRunner:
                             ConfigurationError(metadata.reason or "model unavailable"),
                             metadata,
                             row_conditions,
+                            self.prompt_version,
                         )
                         result.status = "excluded_unavailable_model"
                         store.append(result)
@@ -227,6 +232,7 @@ class ModelComparisonRunner:
                             build_errors[spec.model_id],
                             metadata,
                             row_conditions,
+                            self.prompt_version,
                         )
                         store.append(result)
                         results.append(result)
@@ -239,6 +245,7 @@ class ModelComparisonRunner:
                             EvaluationBudgetExceeded("maximum evaluation cost reached"),
                             metadata,
                             row_conditions,
+                            self.prompt_version,
                         )
                         result.status = "blocked_budget"
                         store.append(result)
@@ -604,6 +611,7 @@ def _error_result(
     exc: Exception,
     metadata: OpenRouterModelMetadata | None = None,
     conditions: dict | None = None,
+    prompt_version: str = TUTOR_PROMPT_VERSION,
 ) -> ComparisonResult:
     # No provider call was made for these rows.
     row_conditions = dict(conditions or {})
@@ -615,7 +623,7 @@ def _error_result(
         status="error",
         latency_ms=0,
         input_hash=case.fingerprint(),
-        prompt_version=TUTOR_PROMPT_VERSION,
+        prompt_version=prompt_version,
         error_type=type(exc).__name__,
         error_code=_error_code(exc),
         provider_status=_provider_status(exc),
