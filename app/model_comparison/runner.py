@@ -440,7 +440,12 @@ class ModelComparisonRunner:
         supported_parameters: set[str] | None = None,
     ):
         del spec
-        return LLMFactory(settings).create(supported_parameters)
+        llm = LLMFactory(settings).create(supported_parameters)
+        # The client retries on its own by default. Those requests would bypass
+        # --max-calls and retry_count and add their wait to the measured time,
+        # so only _BudgetedLLM retries here. LLMFactory itself is unchanged.
+        llm.max_retries = 0
+        return llm
 
 
 @dataclass(slots=True)

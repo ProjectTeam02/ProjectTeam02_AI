@@ -102,7 +102,9 @@ OPENROUTER_API_KEY=... .venv/bin/python scripts/compare_tutor_models.py \
   --max-calls 10 --max-cost-usd 1.0 --max-retries 1
 ```
 
-`--max-calls`는 재시도까지 포함한 provider 시도 횟수이고, 비용 상한을 넘으면
+`--max-calls`는 재시도까지 포함한 provider 시도 횟수입니다. LLM 클라이언트의 자체 재시도는 비교 실행기에서
+끕니다. 남는 재시도는 `--max-retries`와 튜터 파이프라인의 단계 재시도(운영과 같음) 두 가지이고, 둘 다 이 횟수와
+`retry_count`에 들어갑니다. `--max-retries 0`이어도 실패한 생성은 파이프라인이 다시 시도합니다. 비용 상한을 넘으면
 추가 사례는 `blocked_budget`으로 기록합니다. 평가 중 모델을 다른 모델로
 자동 교체하지 않으며, catalog에서 사용할 수 없는 모델은
 `excluded_unavailable_model`로 남깁니다. GPT-5.4 Mini처럼 `temperature`를
@@ -178,6 +180,9 @@ LLM 응답 시간은 어디서 호출했는지(개발 노트북인지, 운영과
    `--min-samples`로 받으며 기본값이 없다. 사용한 기준 값을 결과와 함께 적는다.
 5. 순위는 경유 방식·실행 위치·스트리밍·프롬프트 버전이 같은 조합 안에서만 매긴다.
 6. 응답 시간과 비용을 추정해서 채우지 않는다. 응답에 없는 값은 `null`이다.
+
+2026-12-15 이전 실행은 LLM 클라이언트의 자체 재시도(실패 시 최대 3회)가 켜져 있었다. 그 재시도는 `retry_count`와 호출
+수에 남지 않았고, 있었다면 대기 시간이 응답 시간에 포함됐다. 이전 결과에서 실제로 일어났는지는 확인할 수 없다.
 
 ### 결과 행의 호출 조건 (`schema_version` 2)
 
