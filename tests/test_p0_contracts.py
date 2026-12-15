@@ -102,6 +102,7 @@ def test_internal_api_camel_case_contract_and_idempotency():
             "documentId": "DOC-RATE",
             "documentVersion": "v1",
             "chunkId": "DOC-RATE:1",
+            "paragraphIds": None,
             "titleSnapshot": "기준금리 학습자료",
             "conceptCode": None,
             "rank": 1,

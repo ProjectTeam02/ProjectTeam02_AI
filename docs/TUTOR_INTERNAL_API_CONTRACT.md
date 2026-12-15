@@ -128,6 +128,7 @@ Backend는 `GET /api/v1/tutor/personalization`에서 현재 취약도, 미확정
       "documentId": "bok800-154",
       "documentVersion": "2026",
       "chunkId": "bok800-154:abc123:0",
+      "paragraphIds": null,
       "titleSnapshot": "기준금리",
       "conceptCode": null,
       "rank": 1,
@@ -223,6 +224,11 @@ curl -X POST http://localhost:8000/internal/v1/tutor/answer \
 않고 `503`을 반환하는지 확인한다.
 
 ## Compatibility
+
+검수본과 본문 전체가 일치하고 모델이 문장별 번호를 인용하면 `sources[].paragraphIds`에
+해당 문서 버전의 문장 ID를 보낸다. 예를 들어 세 번째와 네 번째 문장은
+`["p3", "p4"]`이다. 위치를 특정할 수 없으면 `null`을 반환한다.
+기존 문서·청크 키와 출처 표기는 유지한다. 본문과 청크를 추가로 보내지 않는다.
 
 기존 `POST /api/tutor/chat`은 삭제하지 않았다. 이 endpoint의 snake_case DTO와
 프로세스 내 History는 기존 클라이언트/테스트 호환용이며, Node.js ERD 저장 경로에는

@@ -541,6 +541,10 @@ class InternalTutorSource(BaseModel):
         default=None, max_length=100, alias="documentVersion"
     )
     chunk_id: str = Field(min_length=1, max_length=255, alias="chunkId")
+    # 검수 문서의 p1부터 시작하는 문장 ID만 허용한다. 문서 단위 인용은 null이다.
+    paragraph_ids: list[
+        Annotated[str, StringConstraints(pattern=r"^p[1-9][0-9]{0,3}$")]
+    ] | None = Field(default=None, alias="paragraphIds", min_length=1, max_length=32)
     title_snapshot: str | None = Field(
         default=None, max_length=500, alias="titleSnapshot"
     )

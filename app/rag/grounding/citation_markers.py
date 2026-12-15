@@ -63,6 +63,8 @@ class CitationMarker:
     # 일치하지 않은 번호·ID 토큰과, 그 토큰의 문서 ID가 검색 결과에 있는지.
     unknown: tuple[str, ...]
     unknown_known_document: tuple[bool, ...]
+    # 문서·청크 단위로 합치기 전, 이번 근거 블록에서 실제로 읽은 번호만 보관한다.
+    numbers: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,7 +193,7 @@ def _read_marker(
         newline = answer.find("\n", first, limit)
         body_end = newline if newline >= 0 else limit
     body = answer[body_start:body_end]
-    references, unknown, flags, last_end = _read_body(body, keys, labels)
+    references, unknown, flags, last_end, numbers = _read_body(body, keys, labels)
 
     if closer_at >= 0:
         span_end = closer_at + 1
@@ -209,16 +211,18 @@ def _read_marker(
     while span_end < len(answer) and answer[span_end] == "*":
         span_end += 1
     return CitationMarker(
-        span_start, span_end, tuple(references), tuple(unknown), tuple(flags)
+        span_start, span_end, tuple(references), tuple(unknown), tuple(flags),
+        tuple(numbers),
     )
 
 
 def _read_body(
     body: str, keys: list[Key], labels: Labels
-) -> tuple[list[Key], list[str], list[bool], int | None]:
+) -> tuple[list[Key], list[str], list[bool], int | None, list[int]]:
     # 항목 이름은 같은 길이의 공백으로 바꿔 위치를 유지한다.
     text = _LABEL.sub(lambda m: " " * len(m.group()), body)
     found: list[tuple[int, Key]] = []
+    numbers: list[int] = []
     unknown: list[str] = []
     flags: list[bool] = []
     last_end: int | None = None
@@ -253,8 +257,10 @@ def _read_body(
         token = token_match.group().strip(_TOKEN_STRIP)
         number = _NUMBER.match(token)
         if number:
-            key = labels.get(int(number.group(1)))
+            label_number = int(number.group(1))
+            key = labels.get(label_number)
             if key is not None:
+                numbers.append(label_number)
                 found.append((token_match.start(), key))
             else:
                 unknown.append(token)
@@ -277,4 +283,4 @@ def _read_body(
             flags.append(any(d in token for d in known_documents))
         last_end = max(last_end or 0, token_match.end())
     references = [key for _, key in sorted(found, key=lambda item: item[0])]
-    return references, unknown, flags, last_end
+    return references, unknown, flags, last_end, numbers

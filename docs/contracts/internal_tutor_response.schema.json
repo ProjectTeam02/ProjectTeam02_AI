@@ -73,6 +73,24 @@
           "description": "Backend verifiedContext가 준 라이선스 검수 상태. 없으면 null",
           "title": "Licensereviewstatus"
         },
+        "paragraphIds": {
+          "anyOf": [
+            {
+              "items": {
+                "pattern": "^p[1-9][0-9]{0,3}$",
+                "type": "string"
+              },
+              "maxItems": 32,
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Paragraphids"
+        },
         "rank": {
           "maximum": 32767,
           "minimum": 1,
