@@ -23,7 +23,6 @@ import hashlib
 import json
 import logging
 import math
-import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,13 +37,15 @@ from app.model_comparison.runner import (
     ModelComparisonRunner,
     _call_conditions,
     _call_count,
-    _elapsed_ms,
+    _CaseClock,
     _error_code,
     _estimate_cost,
+    _limit_ms,
     _merge_usage,
     _metadata_dict,
     _provider_status,
     _utc_now,
+    _with_retries,
 )
 from app.model_comparison.timing import find_timed
 from app.question_generation.prompts import (
@@ -297,13 +298,21 @@ class QuestionBankRunner(ModelComparisonRunner):
         if timed is not None:
             timed.reset()
         calls_before = _call_count(llm)
-        row_conditions = {**(conditions or {}), "started_at": _utc_now()}
-        started = time.perf_counter()
+        timeout_seconds = self.settings.llm_timeout_seconds
+        row_conditions = {
+            **(conditions or {}),
+            "started_at": _utc_now(),
+            "timeout_ms": _limit_ms(timeout_seconds),
+        }
+        clock = _CaseClock(llm)
         response = None
         failure: Exception | None = None
         try:
-            response = await asyncio.wait_for(
-                llm.acomplete(case.prompt), timeout=self.settings.llm_timeout_seconds
+            response = await _with_retries(
+                lambda: asyncio.wait_for(
+                    llm.acomplete(case.prompt), timeout=timeout_seconds
+                ),
+                llm,
             )
         except Exception as exc:
             failure = exc
@@ -311,7 +320,7 @@ class QuestionBankRunner(ModelComparisonRunner):
                 "question bank case failed",
                 extra={"model_id": spec.model_id, "error_type": type(exc).__name__},
             )
-        latency_ms = _elapsed_ms(started)
+        latency_ms = clock.elapsed_ms()
         timing = timed.last_timing if timed is not None else None
         result = SolveResult(
             case_id=case.case_id,
@@ -480,11 +489,14 @@ def evaluate(
 
     latest: dict[tuple[str, str, int], Mapping[str, Any]] = {}
     failed: Counter = Counter()
+    failed_rows: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for row in rows:
         case_id, model_id = row["case_id"], row["model_id"]
         latest[(model_id, case_id, record_repetition(row))] = row
         if _is_failed_call(row):
             failed[(model_id, variant_of[case_id])] += 1
+            if model_id in model_ids:
+                failed_rows[variant_of[case_id]].append(row)
 
     report: dict[str, Any] = {
         "status": STATUS_EVALUATED,
@@ -533,7 +545,10 @@ def evaluate(
             "models": metrics,
             "comparison": _compare(metrics, ceiling_accuracy),
             "latency": summarize_latency(
-                [row for m in model_ids for row in selected[(condition, m)]],
+                # Failed calls belong here too: timeouts are samples and errors
+                # count in the error rate, even when a later run answered.
+                [row for m in model_ids for row in selected[(condition, m)]]
+                + failed_rows[condition],
                 min_samples=min_latency_samples,
             ),
         }

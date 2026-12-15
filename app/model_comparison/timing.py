@@ -123,38 +123,28 @@ class TimedLLM:
             )
             return response
 
-        first_chunk_at: float | None = None
+        # Filled in while chunks arrive, so a call cut off by a timeout keeps what
+        # was observed up to then.
+        timing = self.last_timing = GenerationTiming(streamed=True)
         text = ""
         usage_raw: Any = None
-        response_model: str | None = None
-        response_provider: str | None = None
         kwargs = _STREAM_USAGE_KWARGS if _accepts_api_kwargs(self.inner) else {}
         async for chunk in await stream(prompt, **kwargs):
             delta = getattr(chunk, "delta", None) or ""
-            if delta and first_chunk_at is None:
-                first_chunk_at = time.perf_counter()
+            if delta and timing.ttft_ms is None:
+                timing.ttft_ms = _ms(time.perf_counter() - started)
             # LlamaIndex chunks carry the cumulative text; fall back to deltas.
             cumulative = getattr(chunk, "text", None)
             text = cumulative if isinstance(cumulative, str) else text + delta
             raw = getattr(chunk, "raw", None)
             model, provider = response_route(raw)
-            response_model = response_model or model
-            response_provider = response_provider or provider
+            timing.response_model = timing.response_model or model
+            timing.response_provider = timing.response_provider or provider
             if _usage_of(raw) is not None:
                 usage_raw = raw
-        finished = time.perf_counter()
-
-        ttft_ms = _ms(first_chunk_at - started) if first_chunk_at else None
-        generation_ms = _ms(finished - started)
-        self.last_timing = GenerationTiming(
-            ttft_ms=ttft_ms,
-            generation_ms=generation_ms,
-            output_tokens_per_second=tokens_per_second(
-                output_tokens(_usage_of(usage_raw)), ttft_ms, generation_ms
-            ),
-            streamed=True,
-            response_model=response_model,
-            response_provider=response_provider,
+        timing.generation_ms = _ms(time.perf_counter() - started)
+        timing.output_tokens_per_second = tokens_per_second(
+            output_tokens(_usage_of(usage_raw)), timing.ttft_ms, timing.generation_ms
         )
         return _StreamedResponse(text=text, raw=usage_raw)
 
