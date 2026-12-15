@@ -234,6 +234,8 @@ OPENROUTER_API_KEY=... .venv/bin/python scripts/compare_tutor_models.py CASES.js
 | 생성 속도 예비 비교 (G2, 2026-12-02)의 첫 토큰·생성 시간·출력 토큰/초 | 모델, 프롬프트 버전, 실행 시각, 실행 위치(문서에만 "개발 노트북(서울)"), 첫 호출 제외 | 결과 행의 실행 위치, 응답한 제공자, 반복(사례당 1회). 모델마다 표본 6건 |
 | 출력 길이 점검 (G3, 2026-12-02)의 토큰당 생성 시간·첫 토큰 비중 | G2와 같음(G2 결과 재집계) | G2와 같음 |
 | G2 절의 "운영 측정(2.6~3.9초)" | 운영 쪽 측정이라는 것 | 측정 출처, 표본 수, 분포, 실행 조건 |
+| `docs/proposals/verified_answer_reuse_g5.md`와 `docs/proposals/tutor_progress_status_g4.md`의 "운영 측정 2.6~3.9초" | 운영 쪽 생성 시간이라는 것 | 위 G2 절의 수치와 같음 |
+| `docs/BOK_KNOWLEDGE_BASE.md`의 검색 전용 "cold start 약 1.55 s, warm average 약 49.9 ms" (LLM 응답 시간이 아님) | PostgreSQL·pgvector 버전, 임베딩 종류, 사례 수. 사례별 시간은 `docs/bok_evaluation_results.json` | 실행 위치, 실행 시각, 반복 횟수. 본문에 중간값·최소·최대 없음 |
 
 ## 형식 준수 지표 (LLM 없음)
 
