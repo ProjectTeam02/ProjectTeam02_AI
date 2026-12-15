@@ -42,6 +42,7 @@ class CitationValidationResult:
     dropped_count: int = 0  # 일치한 인용이 함께 있어 버린 없는 번호·ID 인용 수
     # 통과한 답변의 출처 표기를 [출처: 문서ID/청크ID]로 다시 쓴 답변. 보류면 None.
     normalized_answer: str | None = None
+    cited_numbers: tuple[int, ...] = ()
 
     def diagnostics(self) -> dict[str, object]:
         """로그에 남길 수 있는 값만 돌려준다. 답변·ID 문자열은 넣지 않는다."""
@@ -166,6 +167,8 @@ class CitationValidator:
                 if grounded
                 else None
             ),
+            cited_numbers=tuple(n for marker in parsed.markers for n in marker.numbers)
+            if grounded else (),
         )
 
     def _has_claim_overlap(self, answer: str, sources: list[RetrievedDocument]) -> bool:

@@ -34,6 +34,7 @@ class RAGResult:
     trace: list[dict[str, object]] | None = None
     # 보류 사유와 건수 등 로그용 진단값. 질문·답변·ID 문자열은 담지 않는다.
     grounding: dict[str, object] | None = None
+    paragraph_ids: dict[tuple[str, str], list[str]] | None = None
 
 
 class MultiTurnRAG:
@@ -354,6 +355,14 @@ class MultiTurnRAG:
             citations = validation.citations
             # 앱과 다음 턴이 한 가지 표기만 보도록 표준 형태로 다시 쓴다.
             answer = validation.normalized_answer or answer
+        # 실제 인용 번호를 원문 변경 없이 문서·청크별로 합친다.
+        positions = getattr(context, "paragraph_labels", {})
+        paragraph_ids: dict[tuple[str, str], list[str]] = {}
+        if validation.valid and validation.grounded:
+            for number in dict.fromkeys(validation.cited_numbers):
+                if number in positions and number in labels:
+                    ids = paragraph_ids.setdefault(labels[number], [])
+                    ids.append(positions[number])
         return RAGResult(
             conversation_id=conversation_id,
             answer=answer,
@@ -364,4 +373,5 @@ class MultiTurnRAG:
             history_from_seq=history_from_seq,
             trace=trace,
             grounding=grounding,
+            paragraph_ids=paragraph_ids,
         )

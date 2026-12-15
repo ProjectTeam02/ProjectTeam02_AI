@@ -214,14 +214,19 @@ class TutorService:
             rewrittenQuery=result.rewritten_query,
             groundingStatus=grounding_status,
             historyFromSeq=result.history_from_seq,
-            sources=self._internal_sources(request, result.citations),
+            sources=self._internal_sources(
+                request, result.citations,
+                getattr(result, "paragraph_ids", None) if result.grounded else None,
+            ),
             usage=usage,
             tutoringMeta=tutoring_meta,
             proposedAction=proposed_action,
         )
 
     @staticmethod
-    def _internal_sources(request, citations) -> list[InternalTutorSource]:
+    def _internal_sources(
+        request, citations, paragraph_ids=None
+    ) -> list[InternalTutorSource]:
         """Map citations to the Backend source contract (docs/contract.md §4)."""
         license_by_document: dict[str, str | None] = {}
         if request.verified_context:
@@ -238,6 +243,9 @@ class TutorService:
                 documentId=item.document_id,
                 documentVersion=clip(item.version, 100),
                 chunkId=item.chunk_id,
+                paragraphIds=(paragraph_ids or {}).get(
+                    (item.document_id, item.chunk_id)
+                ),
                 titleSnapshot=clip(item.title, 500),
                 conceptCode=(
                     item.concept_code
