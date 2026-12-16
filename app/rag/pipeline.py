@@ -12,6 +12,7 @@ from app.rag.grounding.citation_validator import (
     HOLD_RETRIEVAL_BLOCKED,
     CitationValidator,
 )
+from app.rag.grounding.reviewed_starters import reviewed_starter_answer
 from app.rag.harness import ExecutionHarness, StageContract
 from app.rag.memory.context_builder import ContextBuilder
 from app.rag.memory.history_manager import HistoryManager
@@ -290,9 +291,36 @@ class MultiTurnRAG:
         grounding_started = perf_counter()
         # '[출처: N]' 번호는 이 요청의 근거 블록에 실제로 실린 것만 대응한다.
         labels = getattr(context, "citation_labels", None) or {}
+        positions = getattr(context, "paragraph_labels", {}) or {}
         validation = self.citation_validator.validate_and_build(
             answer, documents, labels
         )
+        starter_diagnostics = {}
+        if (
+            documents
+            and not retrieval_blocked
+            and not (validation.valid and validation.grounded)
+        ):
+            candidate = reviewed_starter_answer(
+                message,
+                learning_concept=learning_concept,
+                concept_codes=concept_codes,
+                verified_context=verified_context,
+                documents=documents,
+                labels=labels,
+                positions=positions,
+            )
+            if candidate:
+                # 검수 문장으로 구성한 대체 답변도 기존 인용·근거 검증을 통과해야 한다.
+                checked = self.citation_validator.validate_and_build(
+                    candidate, documents, labels
+                )
+                if checked.valid and checked.grounded:
+                    starter_diagnostics = {
+                        "reviewed_starter_used": True,
+                        "initial_hold_reason": validation.hold_reason,
+                    }
+                    answer, validation = candidate, checked
         trace.append(
             {
                 "stage": "groundedness_validation",
@@ -313,6 +341,7 @@ class MultiTurnRAG:
             hold_reason = validation.hold_reason
         grounding = {
             **validation.diagnostics(),
+            **starter_diagnostics,
             "hold_reason": hold_reason,
             "verified_context": (
                 "absent"
@@ -356,7 +385,6 @@ class MultiTurnRAG:
             # 앱과 다음 턴이 한 가지 표기만 보도록 표준 형태로 다시 쓴다.
             answer = validation.normalized_answer or answer
         # 실제 인용 번호를 원문 변경 없이 문서·청크별로 합친다.
-        positions = getattr(context, "paragraph_labels", {})
         paragraph_ids: dict[tuple[str, str], list[str]] = {}
         if validation.valid and validation.grounded:
             for number in dict.fromkeys(validation.cited_numbers):
