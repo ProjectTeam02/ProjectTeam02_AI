@@ -105,6 +105,20 @@ async def test_reported_reasoning_tokens_without_chunks_also_leave_tpot_null():
 
 
 @pytest.mark.asyncio
+async def test_reasoning_marker_after_the_answer_is_not_reasoning_time():
+    """Gemini는 추론 토큰이 0이어도 답이 끝날 때 추론 서명 조각을 하나 보낸다."""
+    chunks = [(0.02, "가", None), (0.02, "나", None), (0.0, "", "서명")]
+    timing = await measure(chunks, usage(40, reasoning_tokens=0))
+    assert timing.first_reasoning_ms is None
+    assert timing.tpot_ms == round((timing.generation_ms - timing.ttft_ms) / 39, 2)
+    # 추론 토큰 수를 알려 주지 않으면 출력 토큰에 섞였는지 알 수 없다.
+    unknown = await measure(chunks, usage(40))
+    assert unknown.tpot_ms is None
+    counted = await measure(chunks, usage(40, reasoning_tokens=5))
+    assert counted.tpot_ms is None
+
+
+@pytest.mark.asyncio
 async def test_chunks_with_many_tokens_use_the_reported_count():
     chunks = [(0.0, "가나다라", None), (0.1, "마바사아", None)]
     timing = await measure(chunks, usage(51))

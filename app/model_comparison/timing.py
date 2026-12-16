@@ -44,7 +44,8 @@ class GenerationTiming:
     generation_ms: int | None = None
     output_tokens_per_second: float | None = None
     tpot_ms: float | None = None
-    # Time to the first reasoning chunk. ttft_ms never counts reasoning.
+    # Time to the first reasoning chunk that came before any content. ttft_ms
+    # never counts reasoning.
     first_reasoning_ms: int | None = None
     # Chunks with content, and the gaps between them. A chunk may hold several
     # tokens, so a gap is not a time per token.
@@ -52,6 +53,8 @@ class GenerationTiming:
     chunk_gap_median_ms: float | None = None
     chunk_gap_p95_ms: float | None = None
     chunk_gap_max_ms: float | None = None
+    # Any reasoning chunk, including a marker some providers send after the answer.
+    saw_reasoning: bool = False
     # Call conditions. None means the call did not happen or the value was not
     # returned by the provider; nothing here is inferred.
     streamed: bool | None = None
@@ -201,8 +204,10 @@ def time_per_output_token(usage: Any, timing: GenerationTiming) -> float | None:
         return None
     if (timing.content_chunk_count or 0) < 2:
         return None
+    if timing.first_reasoning_ms is not None:
+        return None
     reasoning = _token_detail(usage, "completion_tokens_details", "reasoning_tokens")
-    if reasoning or timing.first_reasoning_ms is not None:
+    if reasoning or (reasoning is None and timing.saw_reasoning):
         return None
     return round((timing.generation_ms - timing.ttft_ms) / (tokens - 1), 2)
 
@@ -253,8 +258,10 @@ class TimedLLM:
             text = cumulative if isinstance(cumulative, str) else text + delta
             raw = getattr(chunk, "raw", None)
             timing.observe(raw)
-            if timing.first_reasoning_ms is None and has_reasoning(raw):
-                timing.first_reasoning_ms = _ms(now - started)
+            if has_reasoning(raw):
+                timing.saw_reasoning = True
+                if timing.ttft_ms is None and timing.first_reasoning_ms is None:
+                    timing.first_reasoning_ms = _ms(now - started)
             if _usage_of(raw) is not None:
                 usage_raw = raw
         timing.generation_ms = _ms(time.perf_counter() - started)

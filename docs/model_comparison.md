@@ -157,8 +157,8 @@ grounding 상태, 인용 청크, provider usage, reasoning token(제공되는 �
 | `ttft_ms` | 생성 요청을 보낸 뒤 내용이 있는 첫 조각이 올 때까지(ms). 빈 조각과 추론 조각은 세지 않는다. 스트리밍으로 받을 수 없는 어댑터이면 `null` |
 | `generation_ms` | 생성 요청을 보낸 뒤 마지막 조각까지(ms). `latency_ms`는 메모리 검색·검증·재시도까지 포함한 사례 하나의 시간이며 호출 간격(`--min-interval-ms`)을 기다린 시간은 뺀다. 임베딩과 DB 시간이 없으므로 튜터 전체 응답 시간이 아니다 |
 | `output_tokens_per_second` | provider usage의 출력 토큰 수 ÷ 첫 조각 이후 시간. 요청 하나의 출력 속도이며 시스템 처리량이 아니다. usage가 없으면 `null`(추정하지 않음) |
-| `tpot_ms` | (`generation_ms` − `ttft_ms`) ÷ (출력 토큰 수 − 1). 토큰 수는 provider usage만 쓴다. usage가 없거나, 토큰이 1개 이하이거나, 내용 조각이 1개뿐이거나, 추론 토큰·추론 조각이 있으면 `null` |
-| `first_reasoning_ms` | 첫 추론 조각이 올 때까지(ms). 추론 조각이 없으면 `null` |
+| `tpot_ms` | (`generation_ms` − `ttft_ms`) ÷ (출력 토큰 수 − 1). 토큰 수는 provider usage만 쓴다. usage가 없거나, 토큰이 1개 이하이거나, 내용 조각이 1개뿐이거나, 추론 토큰이 있거나, 내용보다 먼저 추론 조각이 왔으면 `null`. 추론 조각이 왔는데 추론 토큰 수를 알려 주지 않아도 `null` |
+| `first_reasoning_ms` | 내용보다 먼저 온 첫 추론 조각까지(ms). 없으면 `null`. 답이 끝날 때 오는 추론 서명 조각은 세지 않는다 |
 | `content_chunk_count` | 내용이 있는 조각의 수 |
 | `chunk_gap_median_ms`, `chunk_gap_p95_ms`, `chunk_gap_max_ms` | 내용이 있는 조각 사이 시간의 중간값, p95(nearest-rank), 최댓값. 조각이 2개 미만이면 `null` |
 
@@ -168,6 +168,8 @@ grounding 상태, 인용 청크, provider usage, reasoning token(제공되는 �
   `output_tokens_per_second`는 뜻을 바꾸지 않았으므로 추론 토큰이 있는 행에서는 실제보다 크게 나올 수 있다.
 - LlamaIndex 어댑터는 첫 조각의 `content`가 `null`이면 그 조각을 넘기지 않는다. 이때 `first_reasoning_ms`는 다음 추론 조각의
   시각이 된다.
+- 2026-12-16 이전 실행에서는 답 뒤의 추론 서명 조각도 추론으로 보아, 추론 토큰이 0인 Gemini 행의 `tpot_ms`가 비어 있고
+  `first_reasoning_ms`에 답이 끝날 무렵의 시각이 들어 있다.
 - 조각별 시각과 본문은 저장하지 않는다. `tpot_ms`부터 여섯 항목은 2026-12-16 이전 행에 없고, 아직 집계 표에 나오지 않는다.
 
 생성은 스트리밍으로 받고(`stream_options.include_usage` 요청), 받은 조각을 합쳐 기존과 같은 답변 문자열·usage로
