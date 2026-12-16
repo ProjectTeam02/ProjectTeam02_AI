@@ -99,3 +99,13 @@ def test_latency_summary_marks_insufficient_samples_only_when_asked():
     assert result["metrics"]["retrieval_ms"]["insufficient_samples"] is True
     enough = summarize(parse_latency_lines(_lines([100, 200, 300])), min_samples=3)
     assert enough["metrics"]["end_to_end_ms"]["insufficient_samples"] is False
+
+
+def test_latency_summary_reports_stdev_and_p99_only_with_enough_samples():
+    few = summarize(parse_latency_lines(_lines(range(1, 100))))
+    metric = few["metrics"]["end_to_end_ms"]
+    assert metric["p99_ms"] is None and metric["stdev_ms"] == 28.723
+    enough = summarize(parse_latency_lines(_lines(range(1, 101))))
+    assert enough["metrics"]["end_to_end_ms"]["p99_ms"] == 99
+    single = summarize(parse_latency_lines(_lines([5])))
+    assert single["metrics"]["end_to_end_ms"]["stdev_ms"] is None

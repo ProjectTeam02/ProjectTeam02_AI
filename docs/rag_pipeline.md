@@ -207,3 +207,46 @@ tutor_grounding {"event":"tutor_grounding","request_id":"…","grounding_status"
 - QV가 `REVISE`하면 최초 생성 이후 설정된 횟수만큼만 QG 수정 후 재검증
 - `REJECT`, 코드 검증 실패, 수량 불일치, 중복은 문항을 공개하지 않음
 - 채점·보상·최종 게시 상태는 Node.js/검수 시스템 책임
+
+### 단계별 시간 로그 (`question_latency`)
+
+문제 생성 한 번이 끝날 때마다 성공, 실패, 중단과 상관없이 아래 한 줄을 남깁니다. 값은 메시지 안의 JSON이며 응답 스키마에는 나가지 않습니다.
+
+```text
+question_latency {"event":"question_latency","request_id":"…","status":"completed","end_to_end_ms":…,"qg_ms":…,"qv_rounds_ms":[[…,…],[…]],…}
+```
+
+| 항목 | 뜻 |
+|---|---|
+| `request_id` | 작업 API의 `requestId`. 직접 호출 API에는 요청 ID가 없어 `null` |
+| `status`, `failure_code` | `completed` 또는 `failed`, 실패 코드. 중단되면 예외 이름(예: `CancelledError`) |
+| `end_to_end_ms` | 근거 조회부터 결과가 정해질 때까지. 작업 등록과 저장 시간은 들어가지 않음 |
+| `evidence_lookup_ms`, `existing_lookup_ms` | 승인 근거 조회, 기존 문항 조회 |
+| `qg_ms` | 최초 문항 생성 LLM 호출과 응답 해석 |
+| `code_validation_ms` | 코드 검증. 수정한 문항의 재검증도 더함 |
+| `qv_ms`, `revision_ms` | 내용 검증(QV) LLM 호출과 수정 LLM 호출의 합계 |
+| `qv_rounds_ms`, `revision_rounds_ms` | 회차별 호출 시간 목록. `[[1회차 문항별], [2회차 문항별]]` |
+| `stage_statuses` | 단계별 마지막 상태 |
+| `question_count`, `model_id`, `prompt_versions` | 요청한 문항 수, 설정된 모델 ID, QG·QV 프롬프트 버전 |
+
+실행되지 않은 단계는 0이 아니라 항목이 없습니다. 상태 값은 다음과 같습니다.
+
+| 상태 | 뜻 |
+|---|---|
+| `ok` | 정상 |
+| `timeout`, `error` | LLM 요청이나 조회의 시간 초과, 그 밖의 실패 |
+| `invalid_response` | 응답이 JSON이나 정해진 형식이 아님 |
+| `cancelled` | 실행이 중단됨 |
+| `insufficient` | 승인 근거가 0건 (`evidence_lookup_ms`) |
+| `declined` | 모델이 스스로 오류 코드를 돌려줌 (`qg_ms`) |
+| `rejected` | 코드 검증 실패 (`code_validation_ms`), QV의 `REJECT` (`qv_ms`) |
+| `answer_mismatch`, `revision_limit` | QV가 푼 답이 다름, 수정 횟수를 다 씀 (`qv_ms`) |
+
+문항, 정답, 해설, 근거, 주제, 검증 의견, 오류 설명은 남기지 않습니다.
+
+```bash
+# 외부 호출 없음. 복사해 온 staging 로그를 읽는다
+.venv/bin/python scripts/summarize_question_latency.py question.log --label <로그 출처> [--min-samples N]
+```
+
+집계는 모델, 프롬프트 버전, 요청한 문항 수가 같은 실행끼리 묶습니다. 전체 시간은 성공과 실패를 나누고, QV와 수정은 회차별로 호출 하나의 시간 분포도 냅니다. p99는 표본이 100건 이상일 때만 냅니다(튜터 집계 `scripts/summarize_tutor_latency.py`도 같음).
