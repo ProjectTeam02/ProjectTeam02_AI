@@ -102,7 +102,8 @@ def test_pin_arguments_are_checked():
 @pytest.fixture()
 def provider_server():
     """요청 본문을 모으고 정해진 조각을 스트리밍한다. missing 슬러그에는 404."""
-    state = {"bodies": [], "usage": {}, "provider": "Alpha Cloud"}
+    state = {"bodies": [], "usage": {}, "provider": "Alpha Cloud",
+             "reasoning": []}
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -135,6 +136,7 @@ def provider_server():
                 **state["usage"],
             }
             lines = [
+                *(chunk(delta) for delta in state["reasoning"]),
                 chunk({"role": "assistant", "content": text}),
                 chunk({"content": ""}, "stop"),
                 {**base, "choices": [], "usage": usage},
@@ -228,6 +230,23 @@ async def test_rows_record_routing_generation_cache_and_finish(
     assert conditions["finish_reason"] == "stop"
     # 고정한 엔드포인트의 단가로 계산한다.
     assert line["estimated_cost_usd"] == pytest.approx(0.002 + 0.00002)
+
+
+@pytest.mark.asyncio
+async def test_reasoning_chunks_are_seen_through_the_real_adapter(
+    provider_server, tmp_path
+):
+    provider_server["reasoning"] = [{"content": "", "reasoning": "추론원문표식"}]
+    output = tmp_path / "a.jsonl"
+    (line,) = await run(provider_server, output, pinned("alpha"))
+    assert line["first_reasoning_ms"] is not None
+    assert line["first_reasoning_ms"] <= line["ttft_ms"]
+    assert line["content_chunk_count"] == 1 and line["tpot_ms"] is None
+    assert "추론원문표식" not in output.read_text("utf-8")
+    # 어댑터는 content가 null인 첫 조각을 넘기지 않는다. 있는 척 채우지 않는다.
+    provider_server["reasoning"] = [{"content": None, "reasoning": "생각"}]
+    (line,) = await run(provider_server, tmp_path / "b.jsonl", pinned("alpha"))
+    assert line["first_reasoning_ms"] is None and line["status"] == "ok"
 
 
 @pytest.mark.asyncio

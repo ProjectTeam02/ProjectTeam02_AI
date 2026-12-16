@@ -345,9 +345,8 @@ class QuestionBankRunner(ModelComparisonRunner):
         result.usage = _merge_usage(AnswerGenerator._extract_usage(response))
         result.estimated_cost_usd = _estimate_cost(spec, result.usage, metadata)
         if timing is not None:
-            result.ttft_ms = timing.ttft_ms
-            result.generation_ms = timing.generation_ms
-            result.output_tokens_per_second = timing.output_tokens_per_second
+            for name, value in timing.row_fields().items():
+                setattr(result, name, value)
         return result
 
 

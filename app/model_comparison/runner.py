@@ -497,11 +497,7 @@ class ModelComparisonRunner:
                 ),
                 model_metadata=_metadata_dict(self.model_metadata.get(spec.model_id)),
                 context_variant=case.context_variant,
-                ttft_ms=timing.ttft_ms if timing else None,
-                generation_ms=timing.generation_ms if timing else None,
-                output_tokens_per_second=(
-                    timing.output_tokens_per_second if timing else None
-                ),
+                **(timing.row_fields() if timing else {}),
                 **_call_conditions(
                     conditions, generator.llm, calls_before, first_call, timing
                 ),
