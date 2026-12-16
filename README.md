@@ -51,8 +51,8 @@ INTERNAL_API_TOKEN=change-me
 
 로그 수준은 `LOG_LEVEL`(기본 `INFO`)로 정합니다. `INFO`에서 튜터 지연 로그(`tutor_latency`)와
 인용 검증 로그(`tutor_grounding`)가 요청마다 한 줄씩 출력되며, 모르는 값은 `INFO`로 처리합니다.
-`tutor_grounding`에는 보류 사유(`hold_reason`)와 인용 건수, 근거 문서 수, 답변 잘림 여부만
-남고 질문·답변 원문은 남지 않습니다. 항목과 사유 값은 `docs/rag_pipeline.md` 6절에 있습니다.
+`tutor_grounding`에는 보류 사유(`hold_reason`)와 인용 건수, 근거 문서 수, 검색 최고 유사도와
+검색별 결과 수, 질문 재작성 대체 여부, 답변 잘림 여부 같은 숫자와 코드만 남고 질문·답변 원문은 남지 않습니다. 항목과 사유 값은 `docs/rag_pipeline.md` 6절에 있습니다.
 전체 설정 목록은 `.env.example`에 있습니다.
 
 서버는 시작할 때 튜터가 함께 쓰는 자원(LLM 클라이언트, 벡터 인덱스와 임베딩 모델, 용어 카탈로그,

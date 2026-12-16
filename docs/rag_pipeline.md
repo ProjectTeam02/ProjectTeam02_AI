@@ -170,9 +170,14 @@ tutor_grounding {"event":"tutor_grounding","request_id":"…","grounding_status"
 | `verified_context` | `verified` / `not_verified` / `absent` |
 | `allowed_document_count` | VERIFIED일 때 허용된 문서 ID 수(그 밖에는 0) |
 | `evidence_document_count`, `evidence_chunk_count` | 최종 근거의 문서 수, 청크 수 |
+| `top_dense_score` | 다른 검색 결과와 합치기 전, 밀집 검색 결과의 가장 높은 유사도. `retrieval_min_score` 이상인 승인 청크만 대상이라 결과가 없으면 `null`. 응답의 `relevanceScore`는 희소 검색과 합치면 순위 점수로 바뀌므로 이 값과 다름 |
+| `dense_count`, `sparse_count`, `exact_count` | 합치기 전 밀집·희소·용어 일치 검색의 결과 수. 희소 검색이 실패하면 `sparse_count`는 `null`, 희소 검색을 쓰지 않는 설정이면 0. 관련 용어 추가 검색은 세지 않음 |
+| `rewrite_fallback` | 후속 질문 재작성에 LLM 결과를 쓰지 못해 규칙으로 만든 질문을 썼으면 `true`. 재작성이 필요 없었으면 `false` |
 | `citations_within_allowed` | VERIFIED 범위가 있을 때 최종 인용 문서가 모두 `sourceDocumentIds` 안이면 `true`(인용 0개도 `true`), 하나라도 밖이면 `false`, 범위가 없으면 `null` |
 | `output_truncated` | provider 종료 사유가 길이 제한이었거나 `llm_max_output_tokens * 5` 글자 자르기가 실제로 잘랐으면 `true`, 아니면 `false`, provider가 종료 사유를 주지 않았거나 생성 단계를 건너뛰었으면 `null` |
 | `prompt_version`, `model_id` | 답변 프롬프트 버전, 실제 응답한 모델 ID |
+
+`top_dense_score`부터 `rewrite_fallback`까지 다섯 항목은 검색이 막혔거나(`RETRIEVAL_BLOCKED`) 실행되지 않은 요청이면 모두 `null`입니다. 검색 뒤 개념 범위나 허용 문서로 한 번 더 거르므로, 건수가 있어도 `NO_EVIDENCE`일 수 있습니다. 이 값들은 기록만 하며 판정에는 쓰지 않습니다.
 
 `hold_reason`은 처음 해당하는 하나입니다.
 

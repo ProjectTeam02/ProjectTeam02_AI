@@ -218,6 +218,11 @@ class Retriever:
             self.last_strategy += "_RERANK"
         self.last_trace.update(
             {
+                # RRF가 score를 순위 점수로 바꾸기 전의 값이라 관련도를 볼 수 있다.
+                "top_dense_score": max(
+                    (item.score for item in semantic if item.score is not None),
+                    default=None,
+                ),
                 "dense_count": len(semantic),
                 "sparse_count": len(sparse),
                 "exact_count": len(exact),

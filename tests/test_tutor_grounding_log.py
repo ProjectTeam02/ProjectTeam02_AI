@@ -359,6 +359,12 @@ async def test_service_logs_one_safe_grounding_line(captured):
         "allowed_document_count": 0,
         "evidence_document_count": 1,
         "evidence_chunk_count": 1,
+        # 질문 토큰 3개 중 1개가 겹침(InMemoryRetriever의 점수)
+        "top_dense_score": pytest.approx(1 / 3),
+        "dense_count": 1,
+        "sparse_count": 0,
+        "exact_count": 0,
+        "rewrite_fallback": False,
         "citations_within_allowed": None,
         "output_truncated": None,
         "prompt_version": TUTOR_PROMPT_VERSION,
