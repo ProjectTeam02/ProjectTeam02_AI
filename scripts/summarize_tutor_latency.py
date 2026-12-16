@@ -5,8 +5,9 @@ JSON payload. It never needs request content and prints only aggregate timing
 and failure data. Use a copied staging log, not a production log containing
 unreviewed sensitive data.
 
-Each metric reports sample count, median, p95 (nearest-rank: the
-``ceil(0.95 * n)``-th smallest value), minimum and maximum. The log records
+Each metric reports sample count, median, p95 and p99 (nearest-rank: the
+``ceil(0.95 * n)``-th smallest value), standard deviation, minimum and maximum.
+p99 stays null below 100 samples, where it would just be the maximum. The log records
 carry no model or location fields, so one summary covers one log source;
 ``--label`` records where the log came from, as given. ``--min-samples`` marks
 metrics with fewer samples; it has no default.
@@ -49,9 +50,33 @@ def _median(values: list[float]) -> float | None:
     return round(statistics.median(values), 3) if values else None
 
 
-def parse_latency_lines(lines: Iterable[str]) -> list[dict[str, Any]]:
+# Below this count the nearest-rank p99 is the maximum.
+P99_MIN_SAMPLES = 100
+
+
+def distribution(values: list[float], min_samples: int | None) -> dict[str, Any]:
+    """The statistics reported for one metric. Missing values stay None."""
+    return {
+        "sample_count": len(values),
+        "p50_ms": _median(values),
+        "p95_ms": _percentile(values, 0.95),
+        "p99_ms": (
+            _percentile(values, 0.99) if len(values) >= P99_MIN_SAMPLES else None
+        ),
+        "stdev_ms": round(statistics.stdev(values), 3) if len(values) > 1 else None,
+        "min_ms": round(min(values), 3) if values else None,
+        "max_ms": round(max(values), 3) if values else None,
+        "insufficient_samples": (
+            len(values) < min_samples if min_samples is not None else None
+        ),
+    }
+
+
+def parse_latency_lines(
+    lines: Iterable[str], event: str = "tutor_latency"
+) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
-    marker = "tutor_latency "
+    marker = f"{event} "
     for line in lines:
         candidate = line.strip()
         if candidate.startswith("{"):
@@ -64,7 +89,7 @@ def parse_latency_lines(lines: Iterable[str]) -> list[dict[str, Any]]:
             value = json.loads(payload)
         except json.JSONDecodeError:
             continue
-        if isinstance(value, dict) and value.get("event") == "tutor_latency":
+        if isinstance(value, dict) and value.get("event") == event:
             records.append(value)
     return records
 
@@ -126,14 +151,7 @@ def summarize(
     for metric in METRICS:
         values = grouped[metric]
         summary["metrics"][metric] = {
-            "sample_count": len(values),
-            "p50_ms": _median(values),
-            "p95_ms": _percentile(values, 0.95),
-            "min_ms": round(min(values), 3) if values else None,
-            "max_ms": round(max(values), 3) if values else None,
-            "insufficient_samples": (
-                len(values) < min_samples if min_samples is not None else None
-            ),
+            **distribution(values, min_samples),
             "failure_rate": (
                 round(stage_failures[metric] / stage_observations[metric], 4)
                 if stage_observations[metric]

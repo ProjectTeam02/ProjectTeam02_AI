@@ -23,6 +23,16 @@ from app.question_generation.prompts import (
     QUESTION_VALIDATION_SYSTEM_PROMPT,
     QV_PROMPT_VERSION,
 )
+from app.question_generation.timing import (
+    CODE_VALIDATION,
+    EVIDENCE_LOOKUP,
+    EXISTING_LOOKUP,
+    QG,
+    QV,
+    REVISION,
+    StageTimer,
+    log_latency,
+)
 from app.schemas.question_generation import (
     EvidenceReference,
     EvidenceSource,
@@ -57,15 +67,45 @@ class QuestionGenerationService:
         )
 
     async def generate(self, request: GenerationRequest) -> GeneratedQuestionResult:
+        """Run the workflow and log its stage timings, whatever the outcome."""
+        timer = StageTimer()
+        failure_code: str | None = None
+        try:
+            result = await self._generate(request, timer)
+            if result.status != "COMPLETED":
+                failure_code = (
+                    result.error or GenerationErrorCode.GENERATION_FAILED
+                ).value
+            return result
+        except BaseException as exc:
+            failure_code = type(exc).__name__
+            raise
+        finally:
+            request_id = getattr(request, "request_id", None)
+            log_latency(
+                logger,
+                timer,
+                request_id=str(request_id) if request_id is not None else None,
+                failure_code=failure_code,
+                question_count=request.question_count,
+                model_id=getattr(self.llm, "model_id", None) or self.settings.llm_model,
+                prompt_versions={"qg": QG_PROMPT_VERSION, "qv": QV_PROMPT_VERSION},
+            )
+
+    async def _generate(
+        self, request: GenerationRequest, timer: StageTimer
+    ) -> GeneratedQuestionResult:
         if request.question_count > self.settings.question_max_count:
             return self._failed(
                 request,
                 GenerationErrorCode.GENERATION_FAILED,
                 "question count exceeds configured limit",
             )
-        evidence = await self.evidence_provider.search(request)
-        evidence = _approved_evidence(evidence)
+        with timer.stage(EVIDENCE_LOOKUP):
+            evidence = await self.evidence_provider.search(request)
+            evidence = _approved_evidence(evidence)
         if not evidence:
+            timer.fail(EVIDENCE_LOOKUP, "insufficient")
             logger.info(
                 "question_workflow",
                 extra={
@@ -79,7 +119,8 @@ class QuestionGenerationService:
             )
             return self._failed(request, GenerationErrorCode.INSUFFICIENT_EVIDENCE)
 
-        existing = await self.existing_question_provider.list_similar(request)
+        with timer.stage(EXISTING_LOOKUP):
+            existing = await self.existing_question_provider.list_similar(request)
         logger.info(
             "question_workflow",
             extra={
@@ -92,19 +133,23 @@ class QuestionGenerationService:
             },
         )
         try:
-            batch = await self._generate_batch(request, evidence, existing)
+            with timer.stage(QG):
+                batch = await self._generate_batch(request, evidence, existing)
         except ModelGenerationError as exc:
+            timer.fail(QG, "declined")
             return self._failed(request, exc.error)
         except (LLMConfigurationError, LLMRequestError, ValueError, ValidationError):
             return self._failed(request, GenerationErrorCode.GENERATION_FAILED)
 
-        code_error = validate_batch(
-            batch,
-            request=request,
-            evidence=evidence,
-            existing=existing,
-        )
+        with timer.stage(CODE_VALIDATION):
+            code_error = validate_batch(
+                batch,
+                request=request,
+                evidence=evidence,
+                existing=existing,
+            )
         if code_error:
+            timer.fail(CODE_VALIDATION, "rejected")
             return self._failed(
                 request, GenerationErrorCode.GENERATION_FAILED, code_error
             )
@@ -116,12 +161,13 @@ class QuestionGenerationService:
             approved = False
             for attempt in range(1, self.settings.question_max_revision_attempts + 2):
                 try:
-                    verdict = await self._validate_question(
-                        request=request,
-                        candidate=current,
-                        evidence=evidence,
-                        existing=existing,
-                    )
+                    with timer.stage(QV, attempt):
+                        verdict = await self._validate_question(
+                            request=request,
+                            candidate=current,
+                            evidence=evidence,
+                            existing=existing,
+                        )
                 except (
                     LLMConfigurationError,
                     LLMRequestError,
@@ -146,6 +192,7 @@ class QuestionGenerationService:
                 )
                 if verdict.decision == ValidationDecision.APPROVE:
                     if verdict.independent_answer_index != current.correct_answer_index:
+                        timer.fail(QV, "answer_mismatch")
                         return self._failed(
                             request,
                             GenerationErrorCode.GENERATION_FAILED,
@@ -155,6 +202,7 @@ class QuestionGenerationService:
                     approved = True
                     break
                 if verdict.decision == ValidationDecision.REJECT:
+                    timer.fail(QV, "rejected")
                     return self._failed(
                         request,
                         GenerationErrorCode.GENERATION_FAILED,
@@ -163,21 +211,24 @@ class QuestionGenerationService:
                 if attempt > self.settings.question_max_revision_attempts:
                     break
                 try:
-                    current = await self._revise_question(
-                        request=request,
-                        candidate=current,
-                        evidence=evidence,
-                        existing=existing,
-                        feedback=verdict.feedback,
-                    )
-                    revision_error = validate_question(
-                        current,
-                        request=request,
-                        evidence=evidence,
-                        existing=existing,
-                        batch_questions=[*validated, current],
-                    )
+                    with timer.stage(REVISION, attempt):
+                        current = await self._revise_question(
+                            request=request,
+                            candidate=current,
+                            evidence=evidence,
+                            existing=existing,
+                            feedback=verdict.feedback,
+                        )
+                    with timer.stage(CODE_VALIDATION):
+                        revision_error = validate_question(
+                            current,
+                            request=request,
+                            evidence=evidence,
+                            existing=existing,
+                            batch_questions=[*validated, current],
+                        )
                     if revision_error:
+                        timer.fail(CODE_VALIDATION, "rejected")
                         return self._failed(
                             request,
                             GenerationErrorCode.GENERATION_FAILED,
@@ -195,6 +246,7 @@ class QuestionGenerationService:
                         "question revision failed",
                     )
             if not approved:
+                timer.fail(QV, "revision_limit")
                 return self._failed(
                     request,
                     GenerationErrorCode.GENERATION_FAILED,
