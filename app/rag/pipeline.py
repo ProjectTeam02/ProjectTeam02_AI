@@ -38,6 +38,34 @@ class RAGResult:
     paragraph_ids: dict[tuple[str, str], list[str]] | None = None
 
 
+def _retrieval_signals(retriever, query_rewriter) -> dict[str, object]:
+    """검색 직후의 판단용 값. 숫자와 참·거짓만 고른다.
+
+    ``last_trace``에는 질문 원문도 있으므로 통째로 넘기지 않는다. 검색이 실행되지
+    않았으면 모두 None이다.
+    """
+    signals: dict[str, object] = dict.fromkeys(
+        (
+            "top_dense_score",
+            "dense_count",
+            "sparse_count",
+            "exact_count",
+            "rewrite_fallback",
+        )
+    )
+    trace = getattr(retriever, "last_trace", None) or {}
+    if "dense_count" not in trace:
+        return signals
+    for name in ("top_dense_score", "dense_count", "sparse_count", "exact_count"):
+        signals[name] = trace.get(name)
+    if trace.get("sparse_error"):
+        # 희소 검색이 실패한 요청을 "찾았지만 0건"과 섞지 않는다.
+        signals["sparse_count"] = None
+    fallback = (getattr(query_rewriter, "last_trace", None) or {}).get("fallback")
+    signals["rewrite_fallback"] = fallback if isinstance(fallback, bool) else None
+    return signals
+
+
 class MultiTurnRAG:
     # 클래스 역할: 관련 상태와 동작을 하나의 객체로 묶습니다.
     def __init__(
@@ -196,6 +224,7 @@ class MultiTurnRAG:
             verified_context
             and (verified_status != "verified" or not allowed_document_ids)
         )
+        retrieval_signals = _retrieval_signals(None, None)
         if retrieval_blocked:
             documents = []
             trace.append(
@@ -216,6 +245,9 @@ class MultiTurnRAG:
                     document_ids=allowed_document_ids,
                 ),
                 trace,
+            )
+            retrieval_signals = _retrieval_signals(
+                self.retriever, self.query_rewriter
             )
             documents = await self.harness.run(
                 StageContract(
@@ -355,6 +387,7 @@ class MultiTurnRAG:
                 {document.document_id for document in documents}
             ),
             "evidence_chunk_count": len(documents),
+            **retrieval_signals,
         }
         # 범위(VERIFIED의 sourceDocumentIds)가 있으면, 최종 인용 문서가 모두 그 안인지.
         final_citations = validation.citations if validation.valid else []
