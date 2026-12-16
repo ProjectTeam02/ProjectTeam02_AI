@@ -337,13 +337,12 @@ def test_pinned_timeout_belongs_to_the_only_provider_it_could_reach():
     assert group["labels"] == [] and summary["pinned_rows_excluded"] == []
 
 
-def test_auto_and_pinned_rows_are_never_merged_or_ranked_together():
+def test_auto_and_pinned_rows_are_never_merged():
     auto = row(500.0, provider="Alpha Cloud", routing_mode="AUTO")
     older = row(700.0, provider="Alpha Cloud")
     summary = summarize_latency([auto, pinned_row(), older], min_samples=1)
     modes = {g["condition"]["routing_mode"]: g for g in summary["groups"]}
     assert set(modes) == {"AUTO", "PINNED", None}
-    assert all(group["rank"] == 1 for group in modes.values())
 
 
 # --- CLI -------------------------------------------------------------------------

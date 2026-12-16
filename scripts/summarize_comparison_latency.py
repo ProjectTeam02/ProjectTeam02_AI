@@ -3,7 +3,8 @@
 
 Groups result rows by model, route, responding provider, run location,
 streaming and prompt version; excludes each model's first call; marks groups
-below ``--min-samples`` as "표본 부족" and leaves them unranked.
+below ``--min-samples`` as "표본 부족". Groups are not ranked; use
+``scripts/report_latency_experiment.py`` to judge which one is faster.
 
     .venv/bin/python scripts/summarize_comparison_latency.py \\
       reports/model_comparison/run_a.jsonl --min-samples N
@@ -22,11 +23,7 @@ from pathlib import Path
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.model_comparison.latency_summary import (
-    LATENCY_METRICS,
-    format_markdown,
-    summarize_latency,
-)
+from app.model_comparison.latency_summary import format_markdown, summarize_latency
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -36,13 +33,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--min-samples",
         type=int,
         required=True,
-        help="groups with fewer samples (first calls excluded) are not ranked",
-    )
-    parser.add_argument(
-        "--rank-by",
-        choices=LATENCY_METRICS,
-        default="generation_ms",
-        help="metric whose median orders sufficient groups (default: generation_ms)",
+        help="groups with fewer samples (first calls excluded) are marked",
     )
     parser.add_argument(
         "--mode",
@@ -79,7 +70,6 @@ def main(argv: list[str] | None = None) -> int:
     summary = summarize_latency(
         read_rows(args.results, args.modes),
         min_samples=args.min_samples,
-        rank_by=args.rank_by,
     )
     print(format_markdown(summary))
     if args.json_output is not None:

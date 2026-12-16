@@ -234,7 +234,7 @@ async def _measured_rows(tmp_path: Path, name: str, location: str, reps: int = 3
 
 
 @pytest.mark.asyncio
-async def test_summary_excludes_first_call_and_ranks_by_median(tmp_path: Path):
+async def test_summary_excludes_first_call_and_does_not_rank(tmp_path: Path):
     rows = await _measured_rows(tmp_path, "a.jsonl", "box-a")
     summary = summarize_latency(rows, min_samples=5)
     groups = {g["condition"]["model_id"]: g for g in summary["groups"]}
@@ -247,8 +247,8 @@ async def test_summary_excludes_first_call_and_ranks_by_median(tmp_path: Path):
         assert group["metrics"]["generation_ms"]["n"] == 5
         assert group["labels"] == []
         assert group["repetitions"] == [1, 2, 3]
-    assert groups[FAST]["rank"] == 1
-    assert groups[SLOW]["rank"] == 2
+        # 중간값의 순서로 순위를 매기지 않는다.
+        assert "rank" not in group
     assert (
         groups[SLOW]["metrics"]["generation_ms"]["median"]
         > groups[FAST]["metrics"]["generation_ms"]["median"]
@@ -258,10 +258,9 @@ async def test_summary_excludes_first_call_and_ranks_by_median(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_summary_marks_insufficient_samples_and_does_not_rank(tmp_path: Path):
+async def test_summary_marks_insufficient_samples(tmp_path: Path):
     rows = await _measured_rows(tmp_path, "a.jsonl", "box-a")
     summary = summarize_latency(rows, min_samples=6)
-    assert all(g["rank"] is None for g in summary["groups"])
     assert all(INSUFFICIENT_LABEL in g["labels"] for g in summary["groups"])
     assert f"5 ({INSUFFICIENT_LABEL})" in format_markdown(summary)
 
@@ -283,22 +282,15 @@ async def test_summary_never_merges_different_conditions(tmp_path: Path):
         for g in summary["groups"]
     ]
     assert len(conditions) == len(set(conditions)) == 5
-    by_location = {}
-    for g in summary["groups"]:
-        if g["condition"]["response_provider"] == "ProviderA":
-            by_location.setdefault(g["condition"]["run_location"], []).append(g["rank"])
-    # 순위는 실행 위치마다 따로 매긴다.
-    assert sorted(by_location["box-a"]) == [1, 2]
-    assert sorted(by_location["box-b"]) == [1, 2]
     lone = [
         g
         for g in summary["groups"]
         if g["condition"]["response_provider"] == "ProviderB"
     ]
-    assert lone[0]["sample_count"] == 1 and lone[0]["rank"] is None
+    assert lone[0]["sample_count"] == 1
 
 
-def test_rows_without_conditions_are_reported_but_not_ranked():
+def test_rows_without_conditions_are_reported_and_labelled():
     legacy = [
         {"case_id": f"C{i}", "model_id": FAST, "mode": "live_smoke",
          "status": "smoke_ok", "prompt_version": "v", "generation_ms": 1000 + i,
@@ -308,7 +300,6 @@ def test_rows_without_conditions_are_reported_but_not_ranked():
     summary = summarize_latency(legacy, min_samples=3)
     (group,) = summary["groups"]
     assert UNRECORDED_LABEL in group["labels"]
-    assert group["rank"] is None
     assert group["sample_count"] == 10
 
 
