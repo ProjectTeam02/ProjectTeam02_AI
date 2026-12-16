@@ -52,3 +52,23 @@ OpenRouter 공식 [Embedding API 문서](https://openrouter.ai/docs/api/api-refe
 
 실제 API 확인이 필요할 때만 로컬 `.env`에 키를 넣고, 소량의 단일 요청으로
 별도 통합 테스트를 실행한다. 대량 임베딩 인덱싱은 자동으로 실행하지 않는다.
+
+## 생성 조회: 실제 청구 비용과 제공사 시도 이력
+
+모델 비교가 끝난 뒤 결과 행의 생성 ID로 OpenRouter의 `GET /api/v1/generation`을 조회할 수 있다. 모델을 부르지 않지만 API 키가
+필요하다([공식 문서](https://openrouter.ai/docs/api/api-reference/generations/get-generation), 2026-12-16 확인).
+
+```bash
+# 조회할 건수만 확인 (외부 호출 없음)
+.venv/bin/python scripts/fetch_comparison_generations.py reports/model_comparison/<실행>.jsonl \
+  --output reports/model_comparison/<실행>_generations.jsonl
+# 실제 조회는 승인 뒤에만. 측정 중에는 실행하지 않는다
+.venv/bin/python scripts/fetch_comparison_generations.py reports/model_comparison/<실행>.jsonl \
+  --output reports/model_comparison/<실행>_generations.jsonl --execute
+```
+
+- `billed_cost_usd`는 OpenRouter가 청구한 비용(`total_cost`)이다. 결과 행의 `estimated_cost_usd`(카탈로그 단가로 계산한 값)와
+  섞지 않도록 별도 파일에 둔다.
+- `provider_attempts`는 제공사별 시도(이름, 상태 코드, 시간)다. 응답에 없으면 `null`이다.
+- 조회에 성공한 ID는 다시 조회하지 않는다. 401·403·429가 오면 멈추며, 같은 명령으로 이어서 실행한다.
+- 생성 ID가 없는 행(스키마 버전 2 이하, 응답을 받지 못한 호출)은 조회할 수 없다. 재시도한 행은 마지막 시도의 ID만 있다.
