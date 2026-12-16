@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import math
 import statistics
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, replace
 from typing import Any, Iterable
 
@@ -51,6 +51,7 @@ class ConditionKey:
     # None for rows written before routing was recorded.
     routing_mode: str | None
     requested_provider: str | None
+    cache_mode: str | None
     response_provider: str | None
     run_location: str | None
     streamed: bool | None
@@ -69,6 +70,7 @@ def condition_key(row: dict[str, Any]) -> ConditionKey:
         route=conditions.get("route"),
         routing_mode=conditions.get("routing_mode"),
         requested_provider=conditions.get("requested_provider"),
+        cache_mode=conditions.get("cache_mode"),
         response_provider=conditions.get("response_provider"),
         run_location=conditions.get("run_location"),
         streamed=conditions.get("streamed"),
@@ -217,6 +219,7 @@ def _bucket(key: ConditionKey) -> tuple[tuple[str, str | None], ...]:
             "route",
             "routing_mode",
             "requested_provider",
+            "cache_mode",
             "run_location",
             "prompt_version",
         )
@@ -240,6 +243,33 @@ def _metric_distribution(
                 continue
         limits.append(_timeout_limit(row))
     return distribution(values, limits)
+
+
+def _cache_state(row: dict[str, Any]) -> str:
+    tokens = _number(_conditions(row) or {}, "cached_input_tokens")
+    if tokens is None:
+        return "unknown"
+    return "hit" if tokens > 0 else "miss"
+
+
+def _by_cache(
+    samples: list[dict[str, Any]], timeouts: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """The same metrics split by whether the prompt cache was read. A timeout
+    reports no usage, so it is always in ``unknown``."""
+    result = {}
+    for state in ("miss", "hit", "unknown"):
+        rows = [row for row in samples if _cache_state(row) == state]
+        limits = timeouts if state == "unknown" else []
+        if rows or limits:
+            result[state] = {
+                "sample_count": len(rows) + len(limits),
+                "metrics": {
+                    metric: _metric_distribution(metric, rows, limits)
+                    for metric in LATENCY_METRICS
+                },
+            }
+    return result
 
 
 def _stability(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -369,6 +399,14 @@ def summarize_latency(
                     for row in first_calls
                 ],
                 "metrics": metrics,
+                "by_cache": _by_cache(samples, limited),
+                # Samples per planned time block; rows without a plan are "None".
+                "time_blocks": dict(
+                    Counter(
+                        str((_conditions(r) or {}).get("time_block"))
+                        for r in samples + limited
+                    )
+                ),
                 "output_tokens_per_second": {
                     "n": len(speeds),
                     "median": statistics.median(speeds) if speeds else None,
@@ -423,6 +461,7 @@ def _assign_ranks(summaries: list[dict[str, Any]], rank_by: str) -> None:
             (
                 condition["route"],
                 condition["routing_mode"],
+                condition["cache_mode"],
                 condition["run_location"],
                 condition["streamed"],
                 condition["prompt_version"],
@@ -466,6 +505,8 @@ def _route_text(condition: dict[str, Any]) -> str:
         text += f" {condition['routing_mode']}"
     if condition["requested_provider"]:
         text += f" `{condition['requested_provider']}`"
+    if condition["cache_mode"] == "AVOID":
+        text += " 캐시 회피"
     return text
 
 
@@ -525,6 +566,31 @@ def format_markdown(summary: dict[str, Any]) -> str:
             )
             + " |"
         )
+    if any(set(item["by_cache"]) - {"unknown"} for item in summary["groups"]):
+        names = {"miss": "적중 안 함", "hit": "적중", "unknown": "모름"}
+        lines += [
+            "",
+            f"프롬프트 캐시별 (표본 {summary['min_samples']}건 미만은 표본 부족):",
+            "",
+            "| 모델 | 경유 | 응답 제공자 | 캐시 | 표본 | 생성 중간값 / p95 (ms) |"
+            " 첫 토큰 중간값 / p95 (ms) |",
+            "|---|---|---|---|---:|---|---|",
+        ]
+        for item in summary["groups"]:
+            c = item["condition"]
+            for state, part in item["by_cache"].items():
+                gen, ttft = (part["metrics"][m] for m in ("generation_ms", "ttft_ms"))
+                count = part["sample_count"]
+                marker = (
+                    f" ({INSUFFICIENT_LABEL})" if count < summary["min_samples"] else ""
+                )
+                lines.append(
+                    f"| `{c['model_id']}` | {_route_text(c)} |"
+                    f" {c['response_provider'] or '—'} | {names[state]} |"
+                    f" {count}{marker} |"
+                    f" {_stat(gen, 'median')} / {_stat(gen, 'p95')} |"
+                    f" {_stat(ttft, 'median')} / {_stat(ttft, 'p95')} |"
+                )
     if summary["pinned_rows_excluded"]:
         lines += ["", "제공자를 고정했지만 집계에서 뺀 행:"]
         for item in summary["pinned_rows_excluded"]:
