@@ -168,6 +168,12 @@ class ComparisonResult:
     ttft_ms: int | None = None
     generation_ms: int | None = None
     output_tokens_per_second: float | None = None
+    tpot_ms: float | None = None
+    first_reasoning_ms: int | None = None
+    content_chunk_count: int | None = None
+    chunk_gap_median_ms: float | None = None
+    chunk_gap_p95_ms: float | None = None
+    chunk_gap_max_ms: float | None = None
     # 보류 사유와 인용 건수(tutor_grounding과 같은 항목). 답변·ID 문자열은 없다.
     grounding: dict[str, Any] | None = None
     output_truncated: bool | None = None
@@ -210,6 +216,12 @@ class ComparisonResult:
             "ttft_ms": self.ttft_ms,
             "generation_ms": self.generation_ms,
             "output_tokens_per_second": self.output_tokens_per_second,
+            "tpot_ms": self.tpot_ms,
+            "first_reasoning_ms": self.first_reasoning_ms,
+            "content_chunk_count": self.content_chunk_count,
+            "chunk_gap_median_ms": self.chunk_gap_median_ms,
+            "chunk_gap_p95_ms": self.chunk_gap_p95_ms,
+            "chunk_gap_max_ms": self.chunk_gap_max_ms,
             "input_hash": self.input_hash,
             "prompt_version": self.prompt_version,
             "answer": self.answer,
