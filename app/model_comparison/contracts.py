@@ -204,6 +204,11 @@ class ComparisonResult:
     cached_input_tokens: int | None = None
     cache_write_tokens: int | None = None
     finish_reason: str | None = None
+    # RECORD sends the production prompt; AVOID puts a random value before it.
+    cache_mode: str | None = None
+    # Set when the row belongs to an experiment plan.
+    plan_sha256: str | None = None
+    time_block: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -265,6 +270,9 @@ class ComparisonResult:
                 "cached_input_tokens": self.cached_input_tokens,
                 "cache_write_tokens": self.cache_write_tokens,
                 "finish_reason": self.finish_reason,
+                "cache_mode": self.cache_mode,
+                "plan_sha256": self.plan_sha256,
+                "time_block": self.time_block,
             },
         }
 

@@ -58,8 +58,10 @@ class JsonlResultStore:
 
     COMPLETED_STATUSES = {"ok", "mock", "smoke_ok", "no_evidence"}
 
-    def __init__(self, path: str | Path):
+    def __init__(self, path: str | Path, *, keep_failed_calls: bool = False):
         self.path = Path(path)
+        # In a planned experiment a failed call is a result, so it is not redone.
+        self.keep_failed_calls = keep_failed_calls
         self._records: dict[tuple[str, str, str, int, str | None], dict] = {}
         if self.path.exists():
             self._load_existing()
@@ -75,7 +77,12 @@ class JsonlResultStore:
         record = self._records.get(
             (case_id, model_id, mode, repetition, requested_provider)
         )
-        return bool(record and record.get("status") in self.COMPLETED_STATUSES)
+        if record is None:
+            return False
+        if record.get("status") in self.COMPLETED_STATUSES:
+            return True
+        called = (record.get("conditions") or {}).get("retry_count") is not None
+        return self.keep_failed_calls and called
 
     @staticmethod
     def _key(record: dict) -> tuple[str, str, str, int, str | None]:

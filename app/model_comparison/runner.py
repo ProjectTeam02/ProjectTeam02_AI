@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Awaitable, Callable
@@ -42,6 +43,9 @@ logger = logging.getLogger(__name__)
 LIVE_PROVIDER = "openrouter"
 # OpenRouter had no endpoint for the pinned provider with these parameters.
 STATUS_CONDITION_NOT_MET = "excluded_condition_not_met"
+
+CACHE_RECORD = "RECORD"
+CACHE_AVOID = "AVOID"
 
 SpecKey = tuple[str, str | None]
 
@@ -117,6 +121,29 @@ class ComparisonBudget:
             self.max_cost_usd is not None
             and self.estimated_cost_usd >= self.max_cost_usd
         )
+
+
+@dataclass(frozen=True, slots=True)
+class ExperimentBlock:
+    """The part of an experiment plan that one invocation runs."""
+
+    plan_sha256: str
+    time_block: str
+    first_repetition: int
+    # Called before every case. It raises when the plan file has changed.
+    guard: Callable[[], None]
+
+
+class _CacheAvoidingLLM:
+    """Put a different short value before every prompt so that no provider
+    prompt cache can match it. The production prompt is not changed."""
+
+    def __init__(self, inner):
+        self.inner = inner
+        self.model_id = getattr(inner, "model_id", "unknown")
+
+    async def acomplete(self, prompt: str):
+        return await self.inner.acomplete(f"[{uuid.uuid4().hex[:12]}]\n{prompt}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -244,7 +271,9 @@ class ModelComparisonRunner:
         top_k: int | None = None,
         model_metadata: dict[str, OpenRouterModelMetadata] | None = None,
         budget: ComparisonBudget | None = None,
+        avoid_cache: bool = False,
     ):
+        self.avoid_cache = avoid_cache
         self.settings = settings or get_settings()
         self.model_specs = model_specs
         self.llm_builder = llm_builder
@@ -263,6 +292,7 @@ class ModelComparisonRunner:
         run_label: str | None = None,
         repetitions: int = 1,
         run_location: str | None = None,
+        experiment: ExperimentBlock | None = None,
     ) -> list[ComparisonResult]:
         """Run the batch sequentially and append each result immediately.
 
@@ -277,10 +307,17 @@ class ModelComparisonRunner:
             raise ValueError("repetitions must be at least 1")
         selected_cases = cases[:max_cases] if max_cases is not None else cases
         mode = run_label or ("live" if execute else "mock")
-        store = JsonlResultStore(output_path)
+        store = JsonlResultStore(
+            output_path, keep_failed_calls=experiment is not None
+        )
         results: list[ComparisonResult] = []
         budget = self.budget or ComparisonBudget()
-        conditions = _RunConditions(run_location=run_location)
+        conditions = _RunConditions(
+            run_location=run_location,
+            cache_mode=CACHE_AVOID if self.avoid_cache else CACHE_RECORD,
+            experiment=experiment,
+        )
+        first_repetition = experiment.first_repetition if experiment else 1
 
         generators: dict[SpecKey, AnswerGenerator] = {}
         build_errors: dict[SpecKey, Exception] = {}
@@ -302,7 +339,7 @@ class ModelComparisonRunner:
         route = LIVE_PROVIDER if execute else "mock"
 
         called_models: set[SpecKey] = set()
-        for repetition in range(1, repetitions + 1):
+        for repetition in range(first_repetition, repetitions + 1):
             for case_index, case in enumerate(selected_cases):
                 offset = (repetition - 1 + case_index) % max(1, len(self.model_specs))
                 ordered = self.model_specs[offset:] + self.model_specs[:offset]
@@ -370,6 +407,8 @@ class ModelComparisonRunner:
                         store.append(result)
                         results.append(result)
                         continue
+                    if experiment is not None:
+                        experiment.guard()
                     result = await self._run_case(
                         case,
                         spec,
@@ -557,10 +596,12 @@ class ModelComparisonRunner:
                     raise exc
         else:
             llm = self._build_live_llm(spec, model_settings, supported_parameters)
+        # TimedLLM records TTFT and generation time per call (evaluation only).
+        timed = TimedLLM(llm)
         return AnswerGenerator(
-            # TimedLLM records TTFT and generation time per call (evaluation only).
             llm=_BudgetedLLM(
-                TimedLLM(llm), budget, pinned=spec.provider is not None
+                _CacheAvoidingLLM(timed) if self.avoid_cache else timed,
+                budget, pinned=spec.provider is not None
             ),
             settings=model_settings,
         )
@@ -588,6 +629,8 @@ class ModelComparisonRunner:
 @dataclass(slots=True)
 class _RunConditions:
     run_location: str | None = None
+    cache_mode: str | None = None
+    experiment: ExperimentBlock | None = None
 
     def for_row(self, *, repetition: int, route: str, spec: ModelSpec) -> dict:
         return {
@@ -600,6 +643,9 @@ class _RunConditions:
             "requested_provider_name": (
                 spec.provider.provider_name if spec.provider else None
             ),
+            "cache_mode": self.cache_mode,
+            "plan_sha256": self.experiment.plan_sha256 if self.experiment else None,
+            "time_block": self.experiment.time_block if self.experiment else None,
         }
 
 

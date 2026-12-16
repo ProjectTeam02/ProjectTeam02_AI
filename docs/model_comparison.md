@@ -253,6 +253,8 @@ LLM 응답 시간은 어디서 호출했는지(개발 노트북인지, 운영과
 | `generation_id` | OpenRouter의 생성 ID. 나중에 청구 비용과 시도 이력을 조회할 때 쓴다 | 응답에 없거나 호출이 없으면 `null` |
 | `cached_input_tokens`, `cache_write_tokens` | 프롬프트 캐시에서 읽은·캐시에 쓴 입력 토큰 수 | 응답에 없으면 `null`. 0과 다르다 |
 | `finish_reason` | 생성이 끝난 이유 | 응답에 없으면 `null` |
+| `cache_mode` | `RECORD`(운영 프롬프트 그대로) 또는 `AVOID`(앞에 임의 값을 넣음) | 2026-12-16 이전 행에는 없음 |
+| `plan_sha256`, `time_block` | 실험 계획 파일의 해시와 시간대 묶음 이름 | 계획 없이 실행했으면 `null` |
 
 프롬프트 버전(`prompt_version`)과 입력·출력 토큰 수(`usage.input_tokens`, `usage.output_tokens`)는 기존 항목을 그대로 쓴다.
 
@@ -274,7 +276,7 @@ OPENROUTER_API_KEY=... .venv/bin/python scripts/compare_tutor_models.py CASES.js
 반복 순번과 고정한 제공사는 완료 판단 키에 들어간다. 같은 출력 파일에 `--repeat 3`으로 이어 실행하면 이미 끝난 순번 1·2는 건너뛰고
 순번 3만 실행한다. 실행 위치나 경유 방식을 바꾼 실행은 출력 파일을 따로 쓴다(같은 파일에 쓰면 완료된 행으로 보고 건너뛴다).
 
-집계(`app/model_comparison/latency_summary.py`)는 조건 조합(요청 모델, 경유 방식, 라우팅 방식, 고정한 제공사, 응답한 제공자, 실행 위치, 스트리밍,
+집계(`app/model_comparison/latency_summary.py`)는 조건 조합(요청 모델, 경유 방식, 라우팅 방식, 고정한 제공사, 캐시 방식, 응답한 제공자, 실행 위치, 스트리밍,
 프롬프트 버전)마다 표본 수, 생성 시간·첫 토큰 시간·전체 시간의 중간값·p95·최소·최대, 초당 출력 토큰 중간값을 낸다.
 백분위는 nearest-rank(p95 = 작은 쪽부터 `ceil(0.95 × n)`번째 값)다. 호출 조건이 없는 이전 행은 "조건 미기록"으로 따로
 보이고 순위에 넣지 않는다. 오류·예산 차단 행은 분포에 넣지 않고 상태별 건수로만 적는다.
@@ -286,6 +288,50 @@ OPENROUTER_API_KEY=... .venv/bin/python scripts/compare_tutor_models.py CASES.js
   타임아웃 있음"을 붙이고 순위에서 뺀다.
 - 타임아웃 값이 남지 않은 이전 행은 건수만 세고 "타임아웃 값 미기록"을 붙인다.
 - 실패한 행을 이어 실행하면 실패한 호출과 다시 부른 호출을 각각 하나로 센다.
+
+### 실험 계획 파일로 반복 측정하기
+
+본 실험은 `scripts/run_latency_experiment.py`로 한다. 모델 조합, 사례, 반복 수, 시간대 묶음, 상한, 판정 기준을 실행 전에 계획
+파일(JSON)에 고정한다. 계획 파일에는 사례 ID만 있고 질문이나 답변은 없다.
+
+```bash
+# 1. 초안. 사람이 정할 값(실행 위치, 호출·비용 상한, 최소 의미 차이)은 주지 않으면 null로 남는다
+.venv/bin/python scripts/run_latency_experiment.py draft CASES.jsonl --name <이름> \
+  --combination <모델ID>=<제공사 슬러그> --combination <모델ID>=<제공사 슬러그> \
+  --block morning=3 --block evening=3 --cases-per-size 3 \
+  --primary-metric generation_ms --output <계획>.json
+
+# 2. 검사. 총 호출 수, 예상 비용, 사례별 입력 길이, 남은 행을 보여 준다. 외부 호출 없음
+.venv/bin/python scripts/run_latency_experiment.py check <계획>.json \
+  --usage-from reports/model_comparison/<이전 실행>.jsonl
+
+# 3. 시간대 묶음을 하나씩 실행한다. --execute가 없으면 모의 실행이다. 실제 호출은 승인 뒤에만
+.venv/bin/python scripts/run_latency_experiment.py run <계획>.json --block morning \
+  --output reports/model_comparison/<실행 이름>.jsonl [--execute]
+```
+
+- **조합:** 슬러그를 주면 모든 조합이 PINNED, 주지 않으면 모두 AUTO다. 한 계획에 섞을 수 없다.
+- **사례:** 모의 실행으로 모델까지 가는 사례만 남기고 입력이 짧은 것, 중간, 긴 것을 같은 수로 고른다. 가장 긴 입력과 짧은 입력의
+  비율을 함께 보여 준다. 글자 수는 실제 프롬프트의 길이이고, 토큰 수는 이전 실행에서 provider가 보고한 값만 쓴다.
+- **시간대 묶음:** 한 번에 한 묶음만, 적힌 순서대로 실행한다. 반복 순번은 묶음을 이어서 센다(`morning` 1~3, `evening` 4~6).
+  묶음마다 조합별 첫 호출이 분포에서 빠진다. 다른 시간대에 실행하는 것은 사람이 지킨다. 마지막 행의 시각을 보여 준다.
+- **멈추는 조건:** 계획 파일이 실행 중에 바뀌면 다음 호출 전에 멈춘다. 다른 계획의 행이 있는 출력 파일, 바뀐 사례 파일, 다른 프롬프트
+  버전, 계획의 커밋과 다른 코드(`app`, `scripts`, `requirements.txt`)도 거부한다.
+- **실패한 호출은 결과다.** 위의 일반 이어 하기와 달리 오류나 타임아웃으로 끝난 호출을 다시 부르지 않는다. 상한에 막혀 보내지 못한
+  행만 남은 것으로 센다.
+- **상한:** 호출 수와 비용은 계획 전체에 걸쳐 센다. 단가를 모르는 조합이 있으면 실제 실행을 거부한다.
+- **예상 비용:** 이전 실행에서 보고된 토큰 수 × 정가다. 하나라도 모르면 `unknown`이다. 재시도와 캐시 할인은 넣지 않는다.
+
+결과 행에는 `plan_sha256`, `time_block`, `cache_mode`가 더 남는다.
+
+### 프롬프트 캐시
+
+같은 입력을 반복하면 제공사의 프롬프트 캐시에 걸릴 수 있다. 튜터 프롬프트는 앞부분의 규칙이 모든 사례에서 같으므로 다른 사례끼리도
+걸릴 수 있다. 기본(`RECORD`)은 막지 않고 기록하며, 집계는 `cached_input_tokens`가 0인 행, 0보다 큰 행, 값이 없는 행(캐시 여부
+모름)을 나눠 보여 준다. 타임아웃된 호출은 usage가 없어 늘 "모름"이다.
+
+`draft --avoid-cache`는 프롬프트 맨 앞에 호출마다 다른 짧은 값을 넣어 캐시를 피한다(`AVOID`). 운영 프롬프트는 바뀌지 않지만 모델이
+받는 입력은 달라지므로 `RECORD` 행과 합치지 않는다.
 
 ### 조건이 남아 있지 않은 이전 수치
 
