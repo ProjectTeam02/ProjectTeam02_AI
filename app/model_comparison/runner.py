@@ -7,7 +7,9 @@ import logging
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Callable
+from typing import Awaitable, Callable
+
+from openai import APITimeoutError
 
 from app.core.config import Settings, get_settings
 from app.core.exceptions import (
@@ -25,6 +27,7 @@ from app.rag.generation.answer_generator import (
     TUTOR_PROMPT_VERSION,
     AnswerGenerator,
 )
+from app.rag.harness import ExecutionHarness
 from app.rag.indexing.llm_factory import LLMFactory
 from app.rag.memory.context_builder import ContextBuilder
 from app.rag.memory.history_manager import HistoryManager
@@ -78,19 +81,26 @@ class ComparisonBudget:
     min_interval_seconds: float = 0.0
     calls: int = 0
     estimated_cost_usd: float = 0.0
+    # Time spent waiting for the call interval. It is not model time, so it is
+    # subtracted from latency_ms.
+    waited_seconds: float = 0.0
     _last_call_at: float | None = None
 
     def reserve_call(self) -> None:
         if self.max_calls is not None and self.calls >= self.max_calls:
             raise EvaluationBudgetExceeded("maximum evaluation calls reached")
         self.calls += 1
+        self._last_call_at = time.perf_counter()
 
     async def wait_for_rate_limit(self) -> None:
-        if self._last_call_at is not None:
-            elapsed = time.perf_counter() - self._last_call_at
-            if elapsed < self.min_interval_seconds:
-                await asyncio.sleep(self.min_interval_seconds - elapsed)
-        self._last_call_at = time.perf_counter()
+        """Wait until the next call may start. Call this outside any timeout."""
+        if self._last_call_at is None:
+            return
+        started = time.perf_counter()
+        remaining = self.min_interval_seconds - (started - self._last_call_at)
+        if remaining > 0:
+            await asyncio.sleep(remaining)
+            self.waited_seconds += time.perf_counter() - started
 
     def record_cost(self, cost: float | None) -> None:
         if cost is not None:
@@ -104,8 +114,21 @@ class ComparisonBudget:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class _Attempt:
+    """What one provider attempt ended with. Observed values only."""
+
+    outcome: str  # "ok", "timeout" or "error"
+    ttft_ms: int | None = None
+    provider: str | None = None
+
+
 class _BudgetedLLM:
-    """Apply bounded retries and rate limits around an existing LLM adapter."""
+    """Count provider attempts against the budget and keep each one's outcome.
+
+    Retries and the call interval are handled by ``_with_retries``, outside the
+    stage timeout, so waiting never turns into model time or into a timeout.
+    """
 
     def __init__(self, inner, budget: ComparisonBudget):
         self.inner = inner
@@ -113,16 +136,76 @@ class _BudgetedLLM:
         self.model_id = getattr(inner, "model_id", "unknown")
         # Provider attempts made through this wrapper, retries included.
         self.calls = 0
+        self.first_attempt: _Attempt | None = None
+        self.last_attempt: _Attempt | None = None
+
+    def start_case(self) -> None:
+        self.first_attempt = self.last_attempt = None
 
     async def acomplete(self, prompt: str):
-        for attempt in range(self.budget.max_retries + 1):
-            await self.budget.wait_for_rate_limit()
-            self.budget.reserve_call()
-            self.calls += 1
+        self.last_attempt = None
+        self.budget.reserve_call()
+        self.calls += 1
+        outcome = "error"
+        try:
+            response = await self.inner.acomplete(prompt)
+            outcome = "ok"
+            return response
+        except (asyncio.CancelledError, TimeoutError, APITimeoutError):
+            # The stage timeout cancels the call.
+            outcome = "timeout"
+            raise
+        finally:
+            timed = find_timed(self.inner)
+            timing = timed.last_timing if timed is not None else None
+            self.last_attempt = _Attempt(
+                outcome,
+                timing.ttft_ms if timing else None,
+                timing.response_provider if timing else None,
+            )
+            self.first_attempt = self.first_attempt or self.last_attempt
+
+
+async def _with_retries(call: Callable[[], Awaitable], llm):
+    """Run ``call`` with the --max-retries bound and the call interval.
+
+    ``call`` applies its own timeout, so the interval is spent outside it. Only
+    failed provider attempts are repeated here; a timeout, an exhausted budget
+    or an empty answer is left to the caller.
+    """
+    budget = getattr(llm, "budget", None)
+    if budget is None:
+        return await call()
+    for attempt in range(budget.max_retries + 1):
+        await budget.wait_for_rate_limit()
+        try:
+            return await call()
+        except Exception:
+            last = llm.last_attempt
+            failed = last is not None and last.outcome == "error"
+            if not failed or attempt >= budget.max_retries:
+                raise
+
+
+class _ComparisonHarness(ExecutionHarness):
+    """The pipeline harness with the same limits. Answer generation waits for
+    the call interval and applies --max-retries before each stage timeout."""
+
+    def __init__(self, harness: ExecutionHarness, llm):
+        super().__init__(harness.timeout_seconds, harness.max_retries)
+        self.llm = llm
+
+    async def run(self, contract, operation, trace):
+        if contract.name != "answer_generation":
+            return await ExecutionHarness.run(self, contract, operation, trace)
+        single = ExecutionHarness(self.timeout_seconds)
+        for attempt in range(self.max_retries + 1):
             try:
-                return await self.inner.acomplete(prompt)
+                return await _with_retries(
+                    lambda: single.run(contract, operation, trace), self.llm
+                )
             except Exception:
-                if attempt >= self.budget.max_retries:
+                if attempt >= self.max_retries:
                     raise
 
 
@@ -280,7 +363,7 @@ class ModelComparisonRunner:
     ) -> ComparisonResult:
         conditions = dict(conditions or {})
         conditions["started_at"] = _utc_now()
-        started = time.perf_counter()
+        clock = _CaseClock(generator.llm)
         usage: dict[str, int | None] = {}
         calls_before = _call_count(generator.llm)
         # The generator is shared across cases. generate() is not called when no
@@ -315,6 +398,10 @@ class ModelComparisonRunner:
                 ),
                 answer_generator=generator,
             )
+            pipeline.harness = _ComparisonHarness(pipeline.harness, generator.llm)
+            conditions["timeout_ms"] = _limit_ms(
+                pipeline.harness.timeout_seconds, self.settings.llm_timeout_seconds
+            )
             rag_result = await pipeline.run_external(
                 user_id="comparison",
                 conversation_id=f"comparison:{case.case_id}",
@@ -332,7 +419,7 @@ class ModelComparisonRunner:
                 generator.last_usage,
                 getattr(pipeline.query_rewriter, "last_usage", None),
             )
-            latency_ms = _elapsed_ms(started)
+            latency_ms = clock.elapsed_ms()
             timing = timed.last_timing if timed is not None else None
             status = (
                 "mock"
@@ -393,7 +480,7 @@ class ModelComparisonRunner:
                 model_id=spec.model_id,
                 mode=mode,
                 status="error",
-                latency_ms=_elapsed_ms(started),
+                latency_ms=clock.elapsed_ms(),
                 input_hash=case.fingerprint(),
                 prompt_version=TUTOR_PROMPT_VERSION,
                 usage=usage,
@@ -488,6 +575,7 @@ def _call_conditions(
     values (first call, retries, streaming, response route) as None."""
     attempts = _call_count(llm) - calls_before
     called = attempts > 0
+    first_attempt = getattr(llm, "first_attempt", None) if called else None
     return {
         **conditions,
         "first_call_for_model": first_call if called else None,
@@ -497,11 +585,34 @@ def _call_conditions(
         "response_provider": (
             timing.response_provider if called and timing else None
         ),
+        "timeout_ms": conditions.get("timeout_ms") if called else None,
+        "first_attempt_outcome": first_attempt.outcome if first_attempt else None,
+        "first_attempt_ttft_ms": first_attempt.ttft_ms if first_attempt else None,
+        "first_attempt_provider": first_attempt.provider if first_attempt else None,
     }
 
 
-def _elapsed_ms(started: float) -> int:
-    return max(0, round((time.perf_counter() - started) * 1000))
+def _limit_ms(*timeouts_seconds: float) -> int:
+    """The limit that cuts an attempt off: the shortest of the timeouts."""
+    return round(min(timeouts_seconds) * 1000)
+
+
+class _CaseClock:
+    """Time of one case without the call-interval waits."""
+
+    def __init__(self, llm):
+        self.budget = getattr(llm, "budget", None)
+        if isinstance(llm, _BudgetedLLM):
+            llm.start_case()
+        self._waited = self._budget_wait()
+        self._started = time.perf_counter()
+
+    def _budget_wait(self) -> float:
+        return self.budget.waited_seconds if self.budget is not None else 0.0
+
+    def elapsed_ms(self) -> int:
+        elapsed = time.perf_counter() - self._started
+        return max(0, round((elapsed - (self._budget_wait() - self._waited)) * 1000))
 
 
 def _merge_usage(*usages: dict | None) -> dict[str, int | None]:

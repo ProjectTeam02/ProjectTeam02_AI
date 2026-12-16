@@ -183,6 +183,12 @@ class ComparisonResult:
     first_call_for_model: bool | None = None
     retry_count: int | None = None
     streamed: bool | None = None
+    # How the first attempt ended. A retried row's own times belong to a later
+    # attempt, so a first-attempt timeout would otherwise disappear.
+    timeout_ms: int | None = None
+    first_attempt_outcome: str | None = None
+    first_attempt_ttft_ms: int | None = None
+    first_attempt_provider: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -227,6 +233,10 @@ class ComparisonResult:
                 "first_call_for_model": self.first_call_for_model,
                 "retry_count": self.retry_count,
                 "streamed": self.streamed,
+                "timeout_ms": self.timeout_ms,
+                "first_attempt_outcome": self.first_attempt_outcome,
+                "first_attempt_ttft_ms": self.first_attempt_ttft_ms,
+                "first_attempt_provider": self.first_attempt_provider,
             },
         }
 

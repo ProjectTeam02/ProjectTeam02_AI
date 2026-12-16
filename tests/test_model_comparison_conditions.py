@@ -329,7 +329,9 @@ def test_errors_are_counted_outside_the_distribution():
 def test_distribution_uses_nearest_rank():
     values = [float(v) for v in range(1, 21)]
     result = distribution(values)
-    assert result == {"n": 20, "median": 10.5, "p95": 19.0, "min": 1.0, "max": 20.0}
+    assert result == {
+        "n": 20, "median": 10.5, "p95": 19.0, "min": 1.0, "max": 20.0, "at_least": {}
+    }
     assert distribution([])["median"] is None
 
 
