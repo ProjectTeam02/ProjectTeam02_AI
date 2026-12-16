@@ -274,12 +274,11 @@ def test_provider_errors_are_a_rate_not_samples():
     assert summary["stability"][0]["timeout_rate"] == 0.0
 
 
-def test_timeout_with_unknown_provider_is_not_assigned_and_blocks_ranking():
+def test_timeout_with_unknown_provider_is_not_assigned_and_is_labelled():
     rows = [row(), row(), timeout_row(provider=None)]
     summary = summarize_latency(rows, min_samples=1)
     by_provider = {g["condition"]["response_provider"]: g for g in summary["groups"]}
     assert by_provider["P"]["sample_count"] == 2
-    assert by_provider["P"]["rank"] is None
     assert UNATTRIBUTED_TIMEOUT_LABEL in by_provider["P"]["labels"]
     assert by_provider[None]["sample_count"] == 1
 
@@ -291,7 +290,7 @@ def test_old_timeout_row_without_limit_is_counted_but_never_given_a_value():
     summary = summarize_latency([row(), row(), old], min_samples=1)
     (group,) = summary["groups"]
     assert group["sample_count"] == 2
-    assert UNKNOWN_LIMIT_LABEL in group["labels"] and group["rank"] is None
+    assert UNKNOWN_LIMIT_LABEL in group["labels"]
     assert summary["stability"][0]["timeouts"] == 1
 
 

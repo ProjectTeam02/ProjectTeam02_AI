@@ -8,9 +8,8 @@ under and the number of samples behind it. This module therefore
   provider, run location, streaming, prompt version) and never merges groups;
 - keeps each model's first call of a run (connection setup) out of the
   distribution and lists it separately;
-- marks groups below ``min_samples`` as "표본 부족" and leaves them unranked;
+- marks groups below ``min_samples`` as "표본 부족";
 - marks rows written before call conditions were recorded as "조건 미기록";
-  they are reported but never ranked;
 - leaves retried rows out of the distribution, because their times describe a
   later attempt, and counts them;
 - keeps a first attempt that timed out as a sample of "at least the limit".
@@ -18,6 +17,9 @@ under and the number of samples behind it. This module therefore
 A statistic that depends on such a sample is not a number: its value is ``None``
 and the lower bound is in ``at_least``. Provider errors are never samples; they
 are counted in ``stability`` together with timeouts and retries.
+
+Groups are not ranked. Whether one is faster than another is judged on pairs in
+``latency_report``, not on the order of two medians.
 
 Percentiles use the nearest-rank method: p95 is the ``ceil(0.95 * n)``-th
 smallest value. Nothing is estimated; missing values stay ``None``.
@@ -310,12 +312,9 @@ def summarize_latency(
     rows: Iterable[dict[str, Any]],
     *,
     min_samples: int,
-    rank_by: str = "generation_ms",
 ) -> dict[str, Any]:
     if min_samples < 1:
         raise ValueError("min_samples must be at least 1")
-    if rank_by not in LATENCY_METRICS:
-        raise ValueError(f"rank_by must be one of {', '.join(LATENCY_METRICS)}")
 
     problems: dict[tuple, dict[str, int]] = defaultdict(lambda: defaultdict(int))
     kept = []
@@ -412,15 +411,12 @@ def summarize_latency(
                     "median": statistics.median(speeds) if speeds else None,
                 },
                 "labels": labels,
-                "rank": None,
             }
         )
 
-    _assign_ranks(summaries, rank_by)
     summaries.sort(key=_sort_key)
     return {
         "min_samples": min_samples,
-        "rank_by": rank_by,
         "percentile_method": "nearest-rank",
         "first_calls_excluded": True,
         "retried_rows_excluded": True,
@@ -448,31 +444,6 @@ def summarize_latency(
     }
 
 
-def _assign_ranks(summaries: list[dict[str, Any]], rank_by: str) -> None:
-    """Rank only within one (route, routing, location, streaming, prompt) bucket
-    and only groups with recorded conditions and enough samples."""
-    buckets: dict[tuple, list[dict[str, Any]]] = defaultdict(list)
-    for item in summaries:
-        median = item["metrics"][rank_by]["median"]
-        if item["labels"] or median is None:
-            continue
-        condition = item["condition"]
-        buckets[
-            (
-                condition["route"],
-                condition["routing_mode"],
-                condition["cache_mode"],
-                condition["run_location"],
-                condition["streamed"],
-                condition["prompt_version"],
-            )
-        ].append(item)
-    for members in buckets.values():
-        members.sort(key=lambda item: item["metrics"][rank_by]["median"])
-        for rank, item in enumerate(members, start=1):
-            item["rank"] = rank
-
-
 def _sort_key(item: dict[str, Any]) -> tuple:
     condition = item["condition"]
     return (
@@ -480,8 +451,6 @@ def _sort_key(item: dict[str, Any]) -> tuple:
         str(condition["routing_mode"]),
         str(condition["run_location"]),
         str(condition["prompt_version"]),
-        item["rank"] is None,
-        item["rank"] or 0,
         condition["model_id"],
         str(condition["response_provider"]),
     )
@@ -511,18 +480,17 @@ def _route_text(condition: dict[str, Any]) -> str:
 
 
 def format_markdown(summary: dict[str, Any]) -> str:
-    rank_by = summary["rank_by"]
     lines = [
-        f"표본 기준: {summary['min_samples']}건 이상. 순위 기준: {rank_by} 중간값"
-        " (같은 경유·라우팅 방식·실행 위치·스트리밍·프롬프트 버전 안에서만).",
+        f"표본 기준: {summary['min_samples']}건 이상. 순위를 매기지 않는다. 중간값의"
+        " 차이만으로 빠르다고 판단하지 않는다.",
         "모델별 첫 호출과 재시도가 있었던 호출은 분포에서 뺐다. 백분위는 nearest-rank"
         " 방식이다.",
         "첫 시도가 타임아웃으로 끝난 호출은 '타임아웃 값 이상'인 표본으로 넣었다.",
         "",
-        "| 순위 | 모델 | 경유 | 응답 제공자 | 실행 위치 | 스트리밍 | 프롬프트 | 표본 |"
+        "| 모델 | 경유 | 응답 제공자 | 실행 위치 | 스트리밍 | 프롬프트 | 표본 |"
         " 생성 중간값 / p95 / 최소~최대 (ms) | 첫 토큰 중간값 / p95 (ms) |"
         " 전체 중간값 / p95 (ms) | 출력 토큰/초 중간값 | 첫 호출 생성 (ms) | 비고 |",
-        "|---:|---|---|---|---|---|---|---:|---|---|---|---:|---|---|",
+        "|---|---|---|---|---|---|---:|---|---|---|---:|---|---|",
     ]
     for item in summary["groups"]:
         c = item["condition"]
@@ -547,7 +515,6 @@ def format_markdown(summary: dict[str, Any]) -> str:
             "| "
             + " | ".join(
                 [
-                    str(item["rank"]) if item["rank"] is not None else "—",
                     f"`{c['model_id']}`",
                     _route_text(c),
                     str(c["response_provider"] or "—"),
