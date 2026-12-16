@@ -55,7 +55,10 @@ class OpenRouterModelMetadata:
 
 
 class OpenRouterCatalogClient:
-    """Fetch model metadata without requiring an OpenRouter API key."""
+    """Fetch model metadata without an OpenRouter API key.
+
+    Only ``fetch_generation`` needs ``api_key``; catalog requests never send it.
+    """
 
     def __init__(
         self,
@@ -63,10 +66,12 @@ class OpenRouterCatalogClient:
         base_url: str = OPENROUTER_BASE_URL,
         timeout_seconds: float = 10.0,
         client: httpx.AsyncClient | None = None,
+        api_key: str | None = None,
     ):
         self.base_url = base_url.rstrip("/")
         self.timeout_seconds = timeout_seconds
         self._client = client
+        self._api_key = api_key
 
     async def fetch(
         self,
@@ -143,7 +148,15 @@ class OpenRouterCatalogClient:
             timeout=self.timeout_seconds,
         )
         try:
-            response = await client.get("/generation", params={"id": generation_id})
+            response = await client.get(
+                "/generation",
+                params={"id": generation_id},
+                headers=(
+                    {"Authorization": f"Bearer {self._api_key}"}
+                    if self._api_key
+                    else None
+                ),
+            )
             response.raise_for_status()
             payload = response.json()
             return payload if isinstance(payload, dict) else None
