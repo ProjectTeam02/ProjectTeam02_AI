@@ -25,6 +25,8 @@ class ProviderMetadata:
     input_price_per_million: float | None
     output_price_per_million: float | None
     supported_parameters: tuple[str, ...]
+    quantization: str | None = None
+    service_tier: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -205,6 +207,8 @@ def _providers_from_payload(payload: dict[str, Any]) -> tuple[ProviderMetadata, 
                     row.get("pricing", {}).get("completion")
                 ),
                 supported_parameters=parameters,
+                quantization=_optional_string(row.get("quantization")),
+                service_tier=_optional_string(row.get("service_tier")),
             )
         )
     return tuple(providers)

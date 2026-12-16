@@ -189,10 +189,19 @@ class ComparisonResult:
     first_attempt_outcome: str | None = None
     first_attempt_ttft_ms: int | None = None
     first_attempt_provider: str | None = None
+    # Routing (schema 3). The slug is what was requested; the name is how the
+    # catalog says responses call that provider.
+    routing_mode: str | None = None
+    requested_provider: str | None = None
+    requested_provider_name: str | None = None
+    generation_id: str | None = None
+    cached_input_tokens: int | None = None
+    cache_write_tokens: int | None = None
+    finish_reason: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
-            "schema_version": 2,
+            "schema_version": 3,
             "case_id": self.case_id,
             "model_id": self.model_id,
             "mode": self.mode,
@@ -237,6 +246,13 @@ class ComparisonResult:
                 "first_attempt_outcome": self.first_attempt_outcome,
                 "first_attempt_ttft_ms": self.first_attempt_ttft_ms,
                 "first_attempt_provider": self.first_attempt_provider,
+                "routing_mode": self.routing_mode,
+                "requested_provider": self.requested_provider,
+                "requested_provider_name": self.requested_provider_name,
+                "generation_id": self.generation_id,
+                "cached_input_tokens": self.cached_input_tokens,
+                "cache_write_tokens": self.cache_write_tokens,
+                "finish_reason": self.finish_reason,
             },
         }
 

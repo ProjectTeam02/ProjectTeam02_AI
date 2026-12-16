@@ -32,6 +32,7 @@ from dataclasses import asdict, dataclass, replace
 from typing import Any, Iterable
 
 from app.model_comparison.io import record_repetition
+from app.model_comparison.routing import ROUTING_PINNED
 
 SUCCESS_STATUSES = frozenset({"ok", "smoke_ok"})
 LATENCY_METRICS = ("generation_ms", "ttft_ms", "latency_ms")
@@ -47,6 +48,9 @@ _NOT_CALLED_CODES = frozenset({"budget_exceeded", "configuration_error"})
 class ConditionKey:
     model_id: str
     route: str | None
+    # None for rows written before routing was recorded.
+    routing_mode: str | None
+    requested_provider: str | None
     response_provider: str | None
     run_location: str | None
     streamed: bool | None
@@ -63,6 +67,8 @@ def condition_key(row: dict[str, Any]) -> ConditionKey:
     return ConditionKey(
         model_id=str(conditions.get("requested_model_id") or row.get("model_id")),
         route=conditions.get("route"),
+        routing_mode=conditions.get("routing_mode"),
+        requested_provider=conditions.get("requested_provider"),
         response_provider=conditions.get("response_provider"),
         run_location=conditions.get("run_location"),
         streamed=conditions.get("streamed"),
@@ -175,7 +181,46 @@ def _timeout_key(row: dict[str, Any]) -> ConditionKey:
     key = condition_key(row)
     if "first_attempt_provider" in conditions:
         key = replace(key, response_provider=conditions["first_attempt_provider"])
+    if key.response_provider is None and key.routing_mode == ROUTING_PINNED:
+        # The request could not have gone to any other provider.
+        key = replace(
+            key, response_provider=conditions.get("requested_provider_name")
+        )
     return key
+
+
+def _pin_problem(row: dict[str, Any]) -> str | None:
+    """Why a PINNED row cannot be attributed to its provider, if so.
+
+    A call that failed or timed out before answering names no provider. It stays,
+    because the request allowed only the pinned one.
+    """
+    conditions = _conditions(row) or {}
+    if conditions.get("routing_mode") != ROUTING_PINNED:
+        return None
+    seen = conditions.get("response_provider")
+    if _first_attempt_timed_out(row):
+        seen = conditions.get("first_attempt_provider")
+    if seen is None:
+        answered = _measured(row) and not _first_attempt_timed_out(row)
+        return "provider_missing" if answered else None
+    expected = conditions.get("requested_provider_name")
+    return None if seen == expected else "provider_different"
+
+
+def _bucket(key: ConditionKey) -> tuple[tuple[str, str | None], ...]:
+    """Conditions known even for failed calls, which often name no provider."""
+    return tuple(
+        (name, getattr(key, name))
+        for name in (
+            "model_id",
+            "route",
+            "routing_mode",
+            "requested_provider",
+            "run_location",
+            "prompt_version",
+        )
+    )
 
 
 def _metric_distribution(
@@ -198,15 +243,11 @@ def _metric_distribution(
 
 
 def _stability(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Timeout, error and retry rates. The provider is not part of the bucket
-    because a failed call often does not report one."""
+    """Timeout, error and retry rates."""
     buckets: dict[tuple, list[dict[str, Any]]] = defaultdict(list)
     for row in rows:
         if _was_called(row):
-            key = condition_key(row)
-            buckets[
-                (key.model_id, key.route, key.run_location, key.prompt_version)
-            ].append(row)
+            buckets[_bucket(condition_key(row))].append(row)
     result = []
     for bucket, members in sorted(buckets.items(), key=lambda kv: str(kv[0])):
         timed_out = [
@@ -221,10 +262,7 @@ def _stability(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         calls = len(members)
         result.append(
             {
-                "model_id": bucket[0],
-                "route": bucket[1],
-                "run_location": bucket[2],
-                "prompt_version": bucket[3],
+                **dict(bucket),
                 "calls": calls,
                 "timeouts": len(timed_out),
                 "errors": errors,
@@ -249,7 +287,15 @@ def summarize_latency(
     if rank_by not in LATENCY_METRICS:
         raise ValueError(f"rank_by must be one of {', '.join(LATENCY_METRICS)}")
 
-    rows = list(rows)
+    problems: dict[tuple, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    kept = []
+    for row in rows:
+        problem = _pin_problem(row)
+        if problem is None:
+            kept.append(row)
+        else:
+            problems[_bucket(condition_key(row))][problem] += 1
+    rows = kept
     groups: dict[ConditionKey, list[dict[str, Any]]] = defaultdict(list)
     timeouts: dict[ConditionKey, list[dict[str, Any]]] = defaultdict(list)
     errors: dict[tuple, dict[str, int]] = defaultdict(lambda: defaultdict(int))
@@ -262,8 +308,7 @@ def summarize_latency(
         elif _measured(row):
             groups[key].append(row)
         elif row.get("status") != "no_evidence":
-            bucket = (key.model_id, key.route, key.run_location, key.prompt_version)
-            errors[bucket][str(row.get("status"))] += 1
+            errors[_bucket(key)][str(row.get("status"))] += 1
 
     summaries: list[dict[str, Any]] = []
     for key, members in groups.items():
@@ -344,12 +389,20 @@ def summarize_latency(
         "timeouts_are_lower_bounds": True,
         "groups": summaries,
         "stability": _stability(rows),
+        # PINNED rows answered by another or an unnamed provider, not aggregated.
+        "pinned_rows_excluded": [
+            {
+                **dict(bucket),
+                "provider_different": counts["provider_different"],
+                "provider_missing": counts["provider_missing"],
+            }
+            for bucket, counts in sorted(
+                problems.items(), key=lambda kv: str(kv[0])
+            )
+        ],
         "non_measured_rows": [
             {
-                "model_id": bucket[0],
-                "route": bucket[1],
-                "run_location": bucket[2],
-                "prompt_version": bucket[3],
+                **dict(bucket),
                 "status_counts": dict(counts),
             }
             for bucket, counts in sorted(errors.items(), key=lambda kv: str(kv[0]))
@@ -358,8 +411,8 @@ def summarize_latency(
 
 
 def _assign_ranks(summaries: list[dict[str, Any]], rank_by: str) -> None:
-    """Rank only within one (route, location, streaming, prompt) bucket and only
-    groups with recorded conditions and enough samples."""
+    """Rank only within one (route, routing, location, streaming, prompt) bucket
+    and only groups with recorded conditions and enough samples."""
     buckets: dict[tuple, list[dict[str, Any]]] = defaultdict(list)
     for item in summaries:
         median = item["metrics"][rank_by]["median"]
@@ -369,6 +422,7 @@ def _assign_ranks(summaries: list[dict[str, Any]], rank_by: str) -> None:
         buckets[
             (
                 condition["route"],
+                condition["routing_mode"],
                 condition["run_location"],
                 condition["streamed"],
                 condition["prompt_version"],
@@ -384,6 +438,7 @@ def _sort_key(item: dict[str, Any]) -> tuple:
     condition = item["condition"]
     return (
         str(condition["route"]),
+        str(condition["routing_mode"]),
         str(condition["run_location"]),
         str(condition["prompt_version"]),
         item["rank"] is None,
@@ -405,11 +460,20 @@ def _stat(metric: dict[str, Any], name: str) -> str:
     return _fmt(metric[name])
 
 
+def _route_text(condition: dict[str, Any]) -> str:
+    text = condition["route"] or "—"
+    if condition["routing_mode"]:
+        text += f" {condition['routing_mode']}"
+    if condition["requested_provider"]:
+        text += f" `{condition['requested_provider']}`"
+    return text
+
+
 def format_markdown(summary: dict[str, Any]) -> str:
     rank_by = summary["rank_by"]
     lines = [
         f"표본 기준: {summary['min_samples']}건 이상. 순위 기준: {rank_by} 중간값"
-        " (같은 경유 방식·실행 위치·스트리밍·프롬프트 버전 안에서만).",
+        " (같은 경유·라우팅 방식·실행 위치·스트리밍·프롬프트 버전 안에서만).",
         "모델별 첫 호출과 재시도가 있었던 호출은 분포에서 뺐다. 백분위는 nearest-rank"
         " 방식이다.",
         "첫 시도가 타임아웃으로 끝난 호출은 '타임아웃 값 이상'인 표본으로 넣었다.",
@@ -444,7 +508,7 @@ def format_markdown(summary: dict[str, Any]) -> str:
                 [
                     str(item["rank"]) if item["rank"] is not None else "—",
                     f"`{c['model_id']}`",
-                    str(c["route"] or "—"),
+                    _route_text(c),
                     str(c["response_provider"] or "—"),
                     str(c["run_location"] or "—"),
                     {True: "예", False: "아니오"}.get(c["streamed"], "—"),
@@ -461,6 +525,14 @@ def format_markdown(summary: dict[str, Any]) -> str:
             )
             + " |"
         )
+    if summary["pinned_rows_excluded"]:
+        lines += ["", "제공자를 고정했지만 집계에서 뺀 행:"]
+        for item in summary["pinned_rows_excluded"]:
+            lines.append(
+                f"- `{item['model_id']}` / {_route_text(item)}: 다른 제공자가 응답"
+                f" {item['provider_different']}건, 제공자 값 없음"
+                f" {item['provider_missing']}건"
+            )
     if summary["stability"]:
         lines += [
             "",
@@ -472,7 +544,7 @@ def format_markdown(summary: dict[str, Any]) -> str:
         ]
         for item in summary["stability"]:
             lines.append(
-                f"| `{item['model_id']}` | {item['route'] or '—'} |"
+                f"| `{item['model_id']}` | {_route_text(item)} |"
                 f" {item['run_location'] or '—'} | {item['prompt_version'] or '—'} |"
                 f" {item['calls']} |"
                 f" {item['timeouts']} ({item['timeout_rate']:.1%}) |"
@@ -488,7 +560,7 @@ def format_markdown(summary: dict[str, Any]) -> str:
         ]
         for item in summary["non_measured_rows"]:
             lines.append(
-                f"- `{item['model_id']}` / {item['route'] or '—'} / "
+                f"- `{item['model_id']}` / {_route_text(item)} / "
                 f"{item['run_location'] or '—'}: {item['status_counts']}"
             )
     return "\n".join(lines)

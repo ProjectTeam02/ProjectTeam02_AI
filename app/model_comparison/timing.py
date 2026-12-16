@@ -31,6 +31,22 @@ class GenerationTiming:
     streamed: bool | None = None
     response_model: str | None = None
     response_provider: str | None = None
+    generation_id: str | None = None
+    cached_input_tokens: int | None = None
+    cache_write_tokens: int | None = None
+    finish_reason: str | None = None
+
+    def observe(self, raw: Any) -> None:
+        """Keep what a response or stream chunk reports about itself."""
+        model, provider = response_route(raw)
+        self.response_model = self.response_model or model
+        self.response_provider = self.response_provider or provider
+        self.generation_id = self.generation_id or _text_field(raw, "id")
+        self.finish_reason = _finish_reason(raw) or self.finish_reason
+        usage = _usage_of(raw)
+        if usage is not None:
+            self.cached_input_tokens = _prompt_detail(usage, "cached_tokens")
+            self.cache_write_tokens = _prompt_detail(usage, "cache_write_tokens")
 
 
 @dataclass(slots=True)
@@ -64,6 +80,22 @@ def response_route(raw: Any) -> tuple[str | None, str | None]:
     """Model and provider names the response itself reports (OpenRouter adds
     ``provider``). Missing values stay None."""
     return _text_field(raw, "model"), _text_field(raw, "provider")
+
+
+def _finish_reason(raw: Any) -> str | None:
+    choices = (
+        raw.get("choices") if isinstance(raw, dict) else getattr(raw, "choices", None)
+    )
+    return _text_field(choices[0], "finish_reason") if choices else None
+
+
+def _prompt_detail(usage: Any, key: str) -> int | None:
+    """A count in ``prompt_tokens_details``; None when it is not reported."""
+    if hasattr(usage, "model_dump"):
+        usage = usage.model_dump()
+    details = usage.get("prompt_tokens_details") if isinstance(usage, dict) else None
+    value = details.get(key) if isinstance(details, dict) else None
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def output_tokens(usage: Any) -> int | None:
@@ -114,13 +146,10 @@ class TimedLLM:
         stream = getattr(self.inner, "astream_complete", None)
         if stream is None:
             response = await self.inner.acomplete(prompt)
-            model, provider = response_route(getattr(response, "raw", None))
             self.last_timing = GenerationTiming(
-                generation_ms=_ms(time.perf_counter() - started),
-                streamed=False,
-                response_model=model,
-                response_provider=provider,
+                generation_ms=_ms(time.perf_counter() - started), streamed=False
             )
+            self.last_timing.observe(getattr(response, "raw", None))
             return response
 
         # Filled in while chunks arrive, so a call cut off by a timeout keeps what
@@ -137,9 +166,7 @@ class TimedLLM:
             cumulative = getattr(chunk, "text", None)
             text = cumulative if isinstance(cumulative, str) else text + delta
             raw = getattr(chunk, "raw", None)
-            model, provider = response_route(raw)
-            timing.response_model = timing.response_model or model
-            timing.response_provider = timing.response_provider or provider
+            timing.observe(raw)
             if _usage_of(raw) is not None:
                 usage_raw = raw
         timing.generation_ms = _ms(time.perf_counter() - started)

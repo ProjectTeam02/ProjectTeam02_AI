@@ -22,6 +22,7 @@ from app.model_comparison.catalog import MODEL_SPECS, ModelSpec
 from app.model_comparison.contracts import ComparisonCase, ComparisonResult
 from app.model_comparison.io import JsonlResultStore
 from app.model_comparison.openrouter_catalog import OpenRouterModelMetadata
+from app.model_comparison.routing import ROUTING_AUTO, ROUTING_PINNED
 from app.model_comparison.timing import TimedLLM, find_timed
 from app.rag.generation.answer_generator import (
     TUTOR_PROMPT_VERSION,
@@ -39,6 +40,10 @@ logger = logging.getLogger(__name__)
 
 # Live comparison calls always go through the OpenRouter boundary.
 LIVE_PROVIDER = "openrouter"
+# OpenRouter had no endpoint for the pinned provider with these parameters.
+STATUS_CONDITION_NOT_MET = "excluded_condition_not_met"
+
+SpecKey = tuple[str, str | None]
 
 
 @dataclass(slots=True)
@@ -121,6 +126,7 @@ class _Attempt:
     outcome: str  # "ok", "timeout" or "error"
     ttft_ms: int | None = None
     provider: str | None = None
+    status_code: int | None = None
 
 
 class _BudgetedLLM:
@@ -130,14 +136,21 @@ class _BudgetedLLM:
     stage timeout, so waiting never turns into model time or into a timeout.
     """
 
-    def __init__(self, inner, budget: ComparisonBudget):
+    def __init__(self, inner, budget: ComparisonBudget, *, pinned: bool = False):
         self.inner = inner
+        self.pinned = pinned
         self.budget = budget
         self.model_id = getattr(inner, "model_id", "unknown")
         # Provider attempts made through this wrapper, retries included.
         self.calls = 0
         self.first_attempt: _Attempt | None = None
         self.last_attempt: _Attempt | None = None
+
+    @property
+    def not_routable(self) -> bool:
+        """The pinned provider cannot take this request, so a retry cannot help."""
+        last = self.last_attempt
+        return self.pinned and last is not None and last.status_code == 404
 
     def start_case(self) -> None:
         self.first_attempt = self.last_attempt = None
@@ -147,6 +160,7 @@ class _BudgetedLLM:
         self.budget.reserve_call()
         self.calls += 1
         outcome = "error"
+        status_code = None
         try:
             response = await self.inner.acomplete(prompt)
             outcome = "ok"
@@ -155,6 +169,10 @@ class _BudgetedLLM:
             # The stage timeout cancels the call.
             outcome = "timeout"
             raise
+        except Exception as exc:
+            # The pipeline wraps this error, which hides the HTTP status.
+            status_code = _provider_status(exc)
+            raise
         finally:
             timed = find_timed(self.inner)
             timing = timed.last_timing if timed is not None else None
@@ -162,6 +180,7 @@ class _BudgetedLLM:
                 outcome,
                 timing.ttft_ms if timing else None,
                 timing.response_provider if timing else None,
+                status_code,
             )
             self.first_attempt = self.first_attempt or self.last_attempt
 
@@ -183,7 +202,7 @@ async def _with_retries(call: Callable[[], Awaitable], llm):
         except Exception:
             last = llm.last_attempt
             failed = last is not None and last.outcome == "error"
-            if not failed or attempt >= budget.max_retries:
+            if not failed or llm.not_routable or attempt >= budget.max_retries:
                 raise
 
 
@@ -205,7 +224,8 @@ class _ComparisonHarness(ExecutionHarness):
                     lambda: single.run(contract, operation, trace), self.llm
                 )
             except Exception:
-                if attempt >= self.max_retries:
+                not_routable = getattr(self.llm, "not_routable", False)
+                if not_routable or attempt >= self.max_retries:
                     raise
 
 
@@ -262,24 +282,26 @@ class ModelComparisonRunner:
         budget = self.budget or ComparisonBudget()
         conditions = _RunConditions(run_location=run_location)
 
-        generators: dict[str, AnswerGenerator] = {}
-        build_errors: dict[str, Exception] = {}
-        unavailable: set[str] = set()
+        generators: dict[SpecKey, AnswerGenerator] = {}
+        build_errors: dict[SpecKey, Exception] = {}
+        unavailable: set[SpecKey] = set()
+        # Pinned providers that OpenRouter could not route to (404).
+        unmet: set[SpecKey] = set()
         for spec in self.model_specs:
             metadata = self.model_metadata.get(spec.model_id)
             if execute and metadata is not None and not metadata.available:
-                unavailable.add(spec.model_id)
+                unavailable.add(spec.key)
                 continue
             try:
-                generators[spec.model_id] = self._build_generator(
+                generators[spec.key] = self._build_generator(
                     spec, execute, budget
                 )
             except Exception as exc:
-                build_errors[spec.model_id] = exc
+                build_errors[spec.key] = exc
         # Route = the provider setting the generators are built with.
         route = LIVE_PROVIDER if execute else "mock"
 
-        called_models: set[str] = set()
+        called_models: set[SpecKey] = set()
         for repetition in range(1, repetitions + 1):
             for case_index, case in enumerate(selected_cases):
                 offset = (repetition - 1 + case_index) % max(1, len(self.model_specs))
@@ -289,7 +311,7 @@ class ModelComparisonRunner:
                     row_conditions = conditions.for_row(
                         repetition=repetition, route=route, spec=spec
                     )
-                    if spec.model_id in unavailable:
+                    if spec.key in unavailable:
                         result = _error_result(
                             case,
                             spec,
@@ -304,19 +326,33 @@ class ModelComparisonRunner:
                         results.append(result)
                         continue
                     if resume and store.is_completed(
-                        case.case_id, spec.model_id, mode, repetition
+                        case.case_id, spec.model_id, mode, repetition, spec.key[1]
                     ):
                         continue
-                    if spec.model_id in build_errors:
+                    if spec.key in build_errors:
                         result = _error_result(
                             case,
                             spec,
                             mode,
-                            build_errors[spec.model_id],
+                            build_errors[spec.key],
                             metadata,
                             row_conditions,
                             self.prompt_version,
                         )
+                        store.append(result)
+                        results.append(result)
+                        continue
+                    if spec.key in unmet:
+                        result = _error_result(
+                            case,
+                            spec,
+                            mode,
+                            ConfigurationError("pinned provider returned 404"),
+                            metadata,
+                            row_conditions,
+                            self.prompt_version,
+                        )
+                        result.status = STATUS_CONDITION_NOT_MET
                         store.append(result)
                         results.append(result)
                         continue
@@ -337,15 +373,19 @@ class ModelComparisonRunner:
                     result = await self._run_case(
                         case,
                         spec,
-                        generators[spec.model_id],
+                        generators[spec.key],
                         mode,
                         row_conditions,
-                        first_call=spec.model_id not in called_models,
+                        first_call=spec.key not in called_models,
                     )
                     if result.first_call_for_model is not None:
-                        called_models.add(spec.model_id)
+                        called_models.add(spec.key)
                     budget.record_cost(result.estimated_cost_usd)
-                    if execute and budget.exhausted:
+                    if spec.provider is not None and result.provider_status == 404:
+                        # Do not try another provider or drop a parameter.
+                        unmet.add(spec.key)
+                        result.status = STATUS_CONDITION_NOT_MET
+                    elif execute and budget.exhausted:
                         result.status = "blocked_budget"
                     store.append(result)
                     results.append(result)
@@ -486,7 +526,7 @@ class ModelComparisonRunner:
                 usage=usage,
                 error_type=type(exc).__name__,
                 error_code=_error_code(exc),
-                provider_status=_provider_status(exc),
+                provider_status=_last_status(generator.llm) or _provider_status(exc),
                 model_metadata=_metadata_dict(self.model_metadata.get(spec.model_id)),
                 context_variant=case.context_variant,
                 **_call_conditions(
@@ -523,7 +563,9 @@ class ModelComparisonRunner:
             llm = self._build_live_llm(spec, model_settings, supported_parameters)
         return AnswerGenerator(
             # TimedLLM records TTFT and generation time per call (evaluation only).
-            llm=_BudgetedLLM(TimedLLM(llm), budget),
+            llm=_BudgetedLLM(
+                TimedLLM(llm), budget, pinned=spec.provider is not None
+            ),
             settings=model_settings,
         )
 
@@ -533,12 +575,17 @@ class ModelComparisonRunner:
         settings: Settings,
         supported_parameters: set[str] | None = None,
     ):
-        del spec
         llm = LLMFactory(settings).create(supported_parameters)
         # The client retries on its own by default. Those requests would bypass
         # --max-calls and retry_count and add their wait to the measured time,
         # so every retry must go through _BudgetedLLM. LLMFactory is unchanged.
         llm.max_retries = 0
+        if spec.provider is not None:
+            # AUTO sends no provider object, like production.
+            llm.additional_kwargs = {
+                **llm.additional_kwargs,
+                "extra_body": {"provider": spec.provider.request_body()},
+            }
         return llm
 
 
@@ -552,6 +599,11 @@ class _RunConditions:
             "run_location": self.run_location,
             "route": route,
             "requested_model_id": spec.model_id,
+            "routing_mode": ROUTING_PINNED if spec.provider else ROUTING_AUTO,
+            "requested_provider": spec.provider.slug if spec.provider else None,
+            "requested_provider_name": (
+                spec.provider.provider_name if spec.provider else None
+            ),
         }
 
 
@@ -589,6 +641,15 @@ def _call_conditions(
         "first_attempt_outcome": first_attempt.outcome if first_attempt else None,
         "first_attempt_ttft_ms": first_attempt.ttft_ms if first_attempt else None,
         "first_attempt_provider": first_attempt.provider if first_attempt else None,
+        **{
+            name: getattr(timing, name) if called and timing else None
+            for name in (
+                "generation_id",
+                "cached_input_tokens",
+                "cache_write_tokens",
+                "finish_reason",
+            )
+        },
     }
 
 
@@ -680,16 +741,10 @@ def _estimate_cost(
         or output_tokens is None
     ):
         return None
-    input_price = (
-        metadata.input_price_per_million
-        if metadata is not None
-        else spec.input_price_per_million
-    )
-    output_price = (
-        metadata.output_price_per_million
-        if metadata is not None
-        else spec.output_price_per_million
-    )
+    # Endpoints of one model can have different prices.
+    priced = spec.provider or metadata or spec
+    input_price = priced.input_price_per_million
+    output_price = priced.output_price_per_million
     if input_price is None or output_price is None:
         return None
     return round(
@@ -748,6 +803,11 @@ def _metadata_dict(
     metadata: OpenRouterModelMetadata | None,
 ) -> dict | None:
     return metadata.as_dict() if metadata is not None else None
+
+
+def _last_status(llm) -> int | None:
+    last = getattr(llm, "last_attempt", None)
+    return last.status_code if last is not None else None
 
 
 def _provider_status(exc: Exception) -> int | None:

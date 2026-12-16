@@ -23,8 +23,16 @@ from app.evaluation.tutor_gold import validate_tutor_gold
 from app.model_comparison.catalog import select_models, with_production_baseline
 from app.model_comparison.io import load_cases, write_template
 from app.model_comparison.openrouter_catalog import OpenRouterCatalogClient
+from app.model_comparison.routing import parse_pins, pinned_specs
 from app.model_comparison.runner import ComparisonBudget, ModelComparisonRunner
 from scripts.validate_tutor_gold import read_jsonl
+
+
+def _apply_pins(specs, pins, metadata):
+    try:
+        return pinned_specs(specs, pins, metadata)
+    except ValueError as exc:
+        raise SystemExit(f"--pin: {exc}") from exc
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -53,6 +61,18 @@ def build_parser() -> argparse.ArgumentParser:
             "also run the tutor model configured in Settings (TUTOR_LLM_MODEL, "
             "else LLM_MODEL) as a non-candidate baseline; cost stays null unless "
             "the live OpenRouter catalog reports its prices"
+        ),
+    )
+    parser.add_argument(
+        "--pin",
+        action="append",
+        dest="pins",
+        metavar="MODEL=PROVIDER_SLUG",
+        help=(
+            "PINNED run: send MODEL only to this OpenRouter endpoint, without "
+            "fallbacks; repeatable, and only pinned combinations run. Slugs are the "
+            "provider 'tag' values from scripts/refresh_openrouter_catalog.py. "
+            "Without --pin the run is AUTO, like production"
         ),
     )
     parser.add_argument("--max-cases", type=int, default=None)
@@ -172,6 +192,12 @@ async def run(args: argparse.Namespace) -> int:
                 "and complete the required human adjudication"
             )
     cases = load_cases(args.input)
+    if args.pins and args.models:
+        raise SystemExit("--pin already names the models; do not combine with --model")
+    try:
+        pins = parse_pins(args.pins or [])
+    except ValueError as exc:
+        raise SystemExit(f"--pin: {exc}") from exc
     specs = select_models(args.models)
     if args.include_production_baseline:
         try:
@@ -179,6 +205,13 @@ async def run(args: argparse.Namespace) -> int:
         except ValueError as exc:
             raise SystemExit(f"production baseline: {exc}") from exc
         print(f"production baseline model (from Settings): {specs[0].model_id}")
+    if pins:
+        # Checks the model IDs before any network access.
+        unresolved = _apply_pins(specs, pins, None)
+        pinned_ids = {spec.model_id for spec in unresolved}
+        if args.include_production_baseline and specs[0].model_id not in pinned_ids:
+            raise SystemExit(f"--pin: no provider given for {specs[0].model_id}")
+        specs = tuple(spec for spec in specs if spec.model_id in pinned_ids)
     metadata = {}
     if args.execute:
         try:
@@ -206,6 +239,16 @@ async def run(args: argparse.Namespace) -> int:
             + "\n",
             encoding="utf-8",
         )
+    if pins:
+        specs = _apply_pins(specs, pins, metadata if args.execute else None)
+        for spec in specs:
+            print(f"pinned: {spec.model_id} -> {spec.provider.slug}")
+            if spec.provider.unlisted_parameters:
+                print(
+                    "  warning: the catalog does not list "
+                    f"{', '.join(spec.provider.unlisted_parameters)} for this "
+                    "endpoint; a 404 is recorded as a condition that is not met"
+                )
     max_cases = args.max_cases
     if stage == "live_smoke" and max_cases is None:
         max_cases = 1
