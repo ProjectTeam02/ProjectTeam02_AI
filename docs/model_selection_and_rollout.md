@@ -7,6 +7,9 @@
 현재 기록에는 독립 검수 Gold, 실제 Live 비용·TTFT·p50/p95, 완료된 사람 검토,
 Context A/B/C 결과가 없으므로 `NOT_READY`이며 운영 모델은 선정하지 않는다.
 
+운영 효율 40점은 아직 계산식이 없다. 제안은
+[operations_efficiency_score_p7.md](proposals/operations_efficiency_score_p7.md)에 있으며 합의되지 않았다.
+
 모델 catalog 가용성·가격·지원 파라미터는 별도 보고서
 `reports/model_comparison/openrouter_catalog.json`에 기록합니다. catalog 조회는
 모델을 자동 대체하지 않으며, catalog에 없거나 chat completions를 지원하지 않는
