@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from app.core.config import Settings
+    from app.model_comparison.routing import ProviderPin
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,6 +27,13 @@ class ModelSpec:
     supports_structured_output: bool = True
     input_price_per_million: float | None = None
     output_price_per_million: float | None = None
+    # Set only for PINNED comparison runs.
+    provider: ProviderPin | None = None
+
+    @property
+    def key(self) -> tuple[str, str | None]:
+        """Identifies a model and, when pinned, its provider within a run."""
+        return self.model_id, self.provider.slug if self.provider else None
 
 
 MODEL_SPECS: tuple[ModelSpec, ...] = (

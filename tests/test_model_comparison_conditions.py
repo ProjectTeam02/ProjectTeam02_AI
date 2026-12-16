@@ -138,7 +138,7 @@ async def test_rows_record_call_conditions(tmp_path: Path):
         cases(1), str(output), execute=True, repetitions=2, run_location="test-box"
     )
     rows = read_rows(output)
-    assert all(row["schema_version"] == 2 for row in rows)
+    assert all(row["schema_version"] == 3 for row in rows)
     for row in rows:
         c = row["conditions"]
         assert c["run_location"] == "test-box"

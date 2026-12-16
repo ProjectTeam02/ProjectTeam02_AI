@@ -43,6 +43,26 @@ OpenRouter 공식 [Embedding API 문서](https://openrouter.ai/docs/api/api-refe
 사용한다. 실제 연결은 키·네트워크·계정 크레딧이 필요하므로 기본 pytest에서는
 호출하지 않는다.
 
+## 라우팅과 캐시 (2026-12-16 공식 문서 확인)
+
+운영 요청은 `provider` 객체를 보내지 않으므로 OpenRouter의 기본 라우팅을 따른다. 제공사 고정은 모델 비교 실행기에만 있다
+([model_comparison.md](model_comparison.md)의 "PINNED와 AUTO").
+
+| 확인한 동작 | 비교 측정에 주는 영향 |
+|---|---|
+| 기본 라우팅은 실질 가격, 처리 속도, 첫 토큰 시간, 429 빈도, 오류율로 제공사를 고르고 상위 제공사들 사이에서 가중 무작위로 나눈다 | AUTO의 제공사 구성은 시간에 따라 달라진다 |
+| 프롬프트 캐시가 쓰이면 같은 대화의 다음 요청을 같은 제공사로 보낸다(사용이 없으면 60분 뒤 해제). 대화는 첫 메시지들의 해시로 구분한다 | AUTO에서 같은 사례를 반복하면 매번 새로 고르지 않을 수 있다 |
+| `only`의 기본 슬러그는 그 제공사의 모든 리전·변형과 맞는다. `flex`·`fast` 같은 서비스 등급은 슬러그에 적어야 선택된다 | 리전이 여럿이면 구체적인 슬러그로 고정한다 |
+| `allow_fallbacks=false`이고 조건에 맞는 엔드포인트가 없으면 404다. 계정의 허용 제공사 설정도 함께 적용된다 | 404는 조건 불충족으로 적는다 |
+| `require_parameters=true`이면 요청한 파라미터를 모두 지원하는 엔드포인트로만 보낸다 | 카탈로그에 `max_tokens`가 없는 엔드포인트는 쓰지 못할 수 있다 |
+| usage는 항상 응답에 들어 있고 `stream_options.include_usage`는 효과가 없다 | 비교 실행기는 이 값을 계속 보낸다. 고정 요청에서 문제가 없는지는 실제 호출로 확인해야 한다 |
+| `usage.prompt_tokens_details`에 `cached_tokens`와 `cache_write_tokens`가 있다. 쓰기 토큰은 일부 모델만 돌려준다 | 없는 값은 `null`로 둔다 |
+
+출처: [Provider Routing](https://openrouter.ai/docs/guides/routing/provider-selection),
+[Service Tiers](https://openrouter.ai/docs/guides/features/service-tiers),
+[Prompt Caching](https://openrouter.ai/docs/guides/best-practices/prompt-caching),
+[Usage Accounting](https://openrouter.ai/docs/cookbook/administration/usage-accounting)
+
 ## 테스트
 
 ```bash

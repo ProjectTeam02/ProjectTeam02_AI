@@ -41,34 +41,50 @@ def record_repetition(record: dict) -> int:
     return 1
 
 
+def record_requested_provider(record: dict) -> str | None:
+    """Pinned provider slug of a row; None for AUTO and for older rows."""
+    conditions = record.get("conditions")
+    return (
+        conditions.get("requested_provider") if isinstance(conditions, dict) else None
+    )
+
+
 class JsonlResultStore:
     """Append-only result store that supports safe process restarts.
 
-    Completion is keyed by ``(case_id, model_id, mode, repetition)`` so each
-    repetition of a repeated run is resumed separately.
+    Completion is keyed by ``(case_id, model_id, mode, repetition)`` and the
+    pinned provider, so each repetition and provider is resumed separately.
     """
 
     COMPLETED_STATUSES = {"ok", "mock", "smoke_ok", "no_evidence"}
 
     def __init__(self, path: str | Path):
         self.path = Path(path)
-        self._records: dict[tuple[str, str, str, int], dict] = {}
+        self._records: dict[tuple[str, str, str, int, str | None], dict] = {}
         if self.path.exists():
             self._load_existing()
 
     def is_completed(
-        self, case_id: str, model_id: str, mode: str, repetition: int = 1
+        self,
+        case_id: str,
+        model_id: str,
+        mode: str,
+        repetition: int = 1,
+        requested_provider: str | None = None,
     ) -> bool:
-        record = self._records.get((case_id, model_id, mode, repetition))
+        record = self._records.get(
+            (case_id, model_id, mode, repetition, requested_provider)
+        )
         return bool(record and record.get("status") in self.COMPLETED_STATUSES)
 
     @staticmethod
-    def _key(record: dict) -> tuple[str, str, str, int]:
+    def _key(record: dict) -> tuple[str, str, str, int, str | None]:
         return (
             record["case_id"],
             record["model_id"],
             record["mode"],
             record_repetition(record),
+            record_requested_provider(record),
         )
 
     def append(self, result: ComparisonResult | dict) -> None:

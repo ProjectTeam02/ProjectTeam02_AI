@@ -178,7 +178,7 @@ LLM 응답 시간은 어디서 호출했는지(개발 노트북인지, 운영과
 3. 모델마다 그 실행의 첫 호출(연결 수립 포함)은 분포에서 빼고 따로 적는다.
 4. 표본 수가 기준에 못 미치는 조합은 수치 옆에 "표본 부족"을 적고 순위에 넣지 않는다. 기준 값은 집계할 때
    `--min-samples`로 받으며 기본값이 없다. 사용한 기준 값을 결과와 함께 적는다.
-5. 순위는 경유 방식·실행 위치·스트리밍·프롬프트 버전이 같은 조합 안에서만 매긴다.
+5. 순위는 경유 방식·라우팅 방식·실행 위치·스트리밍·프롬프트 버전이 같은 조합 안에서만 매긴다.
 6. 응답 시간과 비용을 추정해서 채우지 않는다. 응답에 없는 값은 `null`이다.
 7. 재시도가 있었던 행(`retry_count` > 0)은 분포에서 빼고 건수를 따로 적는다. 행에 남은 시간이 첫 시도의 것이 아니기 때문이다.
 8. 첫 시도가 타임아웃으로 끝난 호출은 버리지 않고 "타임아웃 값 이상"인 표본으로 넣는다. 재시도가 성공했어도 같다. 백분위가
@@ -192,7 +192,34 @@ LLM 응답 시간은 어디서 호출했는지(개발 노트북인지, 운영과
 타임아웃보다 길면 정상 호출도 타임아웃으로 기록될 수 있었다. 간격 값은 결과 행에 남지 않는다. `generation_ms`와 `ttft_ms`는
 영향을 받지 않았다.
 
-### 결과 행의 호출 조건 (`schema_version` 2)
+### 라우팅 방식: PINNED와 AUTO
+
+| 방식 | 요청 | 답하는 질문 |
+|---|---|---|
+| `AUTO` (기본) | `provider` 객체를 보내지 않는다. 지금 운영과 같다 | 운영처럼 썼을 때의 속도와 안정성 |
+| `PINNED` (`--pin 모델ID=제공사슬러그`) | `only`에 제공사 하나, `allow_fallbacks=false`, `require_parameters=true` | 제공사를 고정했을 때 어떤 모델+제공사 조합이 빠른가 |
+
+```bash
+# 슬러그는 카탈로그의 providers[].tag 값이다. 키가 필요 없고 모델을 부르지 않는다
+.venv/bin/python scripts/refresh_openrouter_catalog.py --model <모델ID> --output /tmp/catalog.json
+
+# 실제 호출은 승인 뒤에만. --pin을 준 조합만 실행한다. 같은 모델을 여러 제공사로 줄 수 있다
+.venv/bin/python scripts/compare_tutor_models.py CASES.jsonl --stage live_smoke --execute \
+  --pin <모델ID>=<슬러그> --pin <모델ID>=<다른 슬러그> \
+  --run-location <실행 위치 이름표> --max-cases K --max-calls <상한> --max-cost-usd <상한> --output <파일>
+```
+
+- 제공사 이름을 코드에 적지 않는다. 슬러그가 카탈로그의 엔드포인트 하나와 정확히 맞지 않거나, 리전·양자화가 다른 엔드포인트까지
+  함께 가리키면 호출 전에 거부하고 쓸 수 있는 슬러그를 보여 준다.
+- 404가 오면 그 조합은 `excluded_condition_not_met`(조건 불충족)으로 적고 더 부르지 않는다. 다른 제공사로 바꾸거나 파라미터를
+  빼지 않는다.
+- PINNED에서 응답한 제공자가 카탈로그의 표시 이름과 다르거나 값이 없으면 집계에서 빼고 건수를 적는다. 답을 받기 전에 실패했거나
+  타임아웃된 호출은 제공자 값이 없어도 남긴다. 그 요청은 고정한 제공사로만 갈 수 있기 때문이다.
+- 표시 이름에는 리전과 서비스 등급이 나오지 않는다. 이름이 맞아도 그 둘까지 확인한 것은 아니다.
+- 비용은 고정한 엔드포인트의 단가로 계산한다.
+- PINNED와 AUTO는 한 줄로 합치거나 함께 순위를 매기지 않는다. 문제은행 비교와 개인화 컨텍스트 비교는 AUTO로만 실행한다.
+
+### 결과 행의 호출 조건 (`schema_version` 3)
 
 | 항목 (`conditions.*`) | 뜻 | 값이 없을 때 |
 |---|---|---|
@@ -209,6 +236,11 @@ LLM 응답 시간은 어디서 호출했는지(개발 노트북인지, 운영과
 | `timeout_ms` | 시도 하나를 끊는 타임아웃(단계 타임아웃과 LLM 타임아웃 중 짧은 값) | 생성 호출이 없거나 2026-12-15 이전 행이면 `null` 또는 항목 없음 |
 | `first_attempt_outcome` | 첫 시도의 결과: `ok`, `timeout`, `error` | 위와 같음 |
 | `first_attempt_ttft_ms`, `first_attempt_provider` | 첫 시도의 첫 조각 시간과 응답한 제공자 | 조각을 받기 전에 끝났으면 `null` |
+| `routing_mode` | `PINNED` 또는 `AUTO` | 버전 2 이하의 행에는 없음. 집계에서 다른 행과 합치지 않는다 |
+| `requested_provider`, `requested_provider_name` | 고정한 제공사의 슬러그와 카탈로그의 표시 이름 | AUTO이면 `null`. 모의 실행은 카탈로그를 읽지 않아 이름이 `null` |
+| `generation_id` | OpenRouter의 생성 ID. 나중에 청구 비용과 시도 이력을 조회할 때 쓴다 | 응답에 없거나 호출이 없으면 `null` |
+| `cached_input_tokens`, `cache_write_tokens` | 프롬프트 캐시에서 읽은·캐시에 쓴 입력 토큰 수 | 응답에 없으면 `null`. 0과 다르다 |
+| `finish_reason` | 생성이 끝난 이유 | 응답에 없으면 `null` |
 
 프롬프트 버전(`prompt_version`)과 입력·출력 토큰 수(`usage.input_tokens`, `usage.output_tokens`)는 기존 항목을 그대로 쓴다.
 
@@ -227,10 +259,10 @@ OPENROUTER_API_KEY=... .venv/bin/python scripts/compare_tutor_models.py CASES.js
   [--rank-by generation_ms|ttft_ms|latency_ms] [--mode live_smoke]
 ```
 
-반복 순번은 완료 판단 키에 들어간다. 같은 출력 파일에 `--repeat 3`으로 이어 실행하면 이미 끝난 순번 1·2는 건너뛰고
+반복 순번과 고정한 제공사는 완료 판단 키에 들어간다. 같은 출력 파일에 `--repeat 3`으로 이어 실행하면 이미 끝난 순번 1·2는 건너뛰고
 순번 3만 실행한다. 실행 위치나 경유 방식을 바꾼 실행은 출력 파일을 따로 쓴다(같은 파일에 쓰면 완료된 행으로 보고 건너뛴다).
 
-집계(`app/model_comparison/latency_summary.py`)는 조건 조합(요청 모델, 경유 방식, 응답한 제공자, 실행 위치, 스트리밍,
+집계(`app/model_comparison/latency_summary.py`)는 조건 조합(요청 모델, 경유 방식, 라우팅 방식, 고정한 제공사, 응답한 제공자, 실행 위치, 스트리밍,
 프롬프트 버전)마다 표본 수, 생성 시간·첫 토큰 시간·전체 시간의 중간값·p95·최소·최대, 초당 출력 토큰 중간값을 낸다.
 백분위는 nearest-rank(p95 = 작은 쪽부터 `ceil(0.95 × n)`번째 값)다. 호출 조건이 없는 이전 행은 "조건 미기록"으로 따로
 보이고 순위에 넣지 않는다. 오류·예산 차단 행은 분포에 넣지 않고 상태별 건수로만 적는다.
